@@ -1,0 +1,17 @@
+alembic==1.20.1
+bcrypt==5.0.0
+cryptography==50.0.2
+email-validator==2.4.0
+fastapi==0.165.0
+httpx==0.29.0
+lxml==6.2.1
+openpyxl==3.1.5
+psycopg==3.3.9
+psycopg-binary==3.3.9
+pydantic==2.14.4
+pydantic-settings==2.16.3
+pytest==9.2.0
+python-multipart==0.0.34
+reportlab==5.1.2
+SQLAlchemy==2.1.9
+uvicorn==0.55.0

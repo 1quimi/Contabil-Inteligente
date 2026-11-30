@@ -1,0 +1,17 @@
+@import "tailwindcss";
+
+@theme {
+  --color-navy-950: #071426;
+  --color-navy-900: #0b1f3a;
+  --color-navy-800: #12305a;
+  --color-navy-700: #1a4178;
+  --color-navy-600: #24559b;
+  --color-navy-100: #e3ebf6;
+  --color-navy-50: #f2f6fb;
+  --color-pos: #15803d;
+  --color-neg: #c62828;
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+html, body { background: #f5f7fa; color: #0f172a; }
+.num { font-variant-numeric: tabular-nums; }

@@ -1,0 +1,74 @@
+from decimal import Decimal
+
+import fastapi.encoders
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.exc import DBAPIError, IntegrityError
+
+from app.config import get_settings
+from app.routers import accounting, auth, banking, companies, reports, users
+from app.services.common import DomainError
+
+# Valores monetários trafegam como texto ("1234.56") para não perder precisão em float.
+fastapi.encoders.ENCODERS_BY_TYPE[Decimal] = lambda d: format(d, "f")
+
+app = FastAPI(title="Contábil Inteligente API", version="0.1.0")
+app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
+                   allow_methods=["*"], allow_headers=["*"])
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "DENY"
+    resp.headers["Referrer-Policy"] = "same-origin"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@app.exception_handler(DomainError)
+async def domain_error(request: Request, exc: DomainError):
+    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message, "code": exc.code, **({"extra": exc.extra} if exc.extra else {})})
+
+
+DB_MESSAGES = {
+    "CI_PARTIDAS_DOBRADAS": "Partidas dobradas: débitos e créditos devem ser iguais.",
+    "CI_PERIODO_ENCERRADO": "O período está encerrado.",
+    "CI_IMUTAVEL": "Registros contabilizados não podem ser alterados ou excluídos; utilize estorno.",
+    "CI_CONTA_SINTETICA": "Lançamentos só podem ser feitos em contas analíticas.",
+    "CI_CONTA_INATIVA": "Conta inativa.",
+    "CI_EMPRESA": "Partida pertence a outra empresa.",
+}
+
+
+@app.exception_handler(DBAPIError)
+async def db_error(request: Request, exc: DBAPIError):
+    msg = str(exc.orig) if exc.orig else str(exc)
+    for k, v in DB_MESSAGES.items():
+        if k in msg:
+            return JSONResponse(status_code=409, content={"detail": v, "code": k.lower()})
+    if isinstance(exc, IntegrityError):
+        return JSONResponse(status_code=409, content={"detail": "Registro duplicado ou referência inválida.", "code": "integridade"})
+    raise exc
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    errs = []
+    for e in exc.errors():
+        loc = ".".join(str(x) for x in e["loc"] if x != "body")
+        msg = e["msg"].replace("Value error, ", "")
+        errs.append(f"{loc}: {msg}" if loc else msg)
+    return JSONResponse(status_code=422, content={"detail": "; ".join(errs), "code": "validacao"})
+
+
+for r in (auth.router, users.router, companies.router, accounting.router, banking.router, reports.router):
+    app.include_router(r)
+
+
+@app.get("/api/health")
+def health():
+    return {"status": "ok"}

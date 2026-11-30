@@ -10,3 +10,4 @@ out/
 *.pfx
 *.p12
 .pytest_cache/
+*.tsbuildinfo
