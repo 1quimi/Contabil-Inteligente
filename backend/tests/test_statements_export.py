@@ -1,0 +1,108 @@
+import csv
+import io
+from decimal import Decimal
+
+from openpyxl import load_workbook
+
+from tests.conftest import accounts_by_code, accounts_by_key, post_entry
+
+D = Decimal
+
+
+def _scenario(admin, company):
+    k = accounts_by_key(admin, company)
+    c = accounts_by_code(admin, company)
+    a = admin.post(f"/api/companies/{company}/bank-accounts", json={"bank_code": "341", "agency": "1234", "account_number": "567890"}).json()
+    b = admin.post(f"/api/companies/{company}/bank-accounts", json={"bank_code": "001", "agency": "0001", "account_number": "11111"}).json()
+    ba, bb = a["conta_contabil"]["id"], b["conta_contabil"]["id"]
+    E = lambda d, h, dr, cr, v: post_entry(admin, company, d, h, [{"account_id": dr, "debit": v}, {"account_id": cr, "credit": v}])
+    E("2025-01-02", "Integralização de capital", ba, k["capital_social"]["id"], "10000")
+    E("2025-02-01", "Empréstimo capital de giro", ba, k["emprestimos_cp"]["id"], "5000")
+    E("2025-03-01", "Compra de computadores", c["1.2.3.03"]["id"], ba, "2000")
+    E("2025-04-01", "Serviços prestados", ba, k["receita_servicos"]["id"], "3000")
+    E("2025-04-15", "Energia elétrica", k["despesa_energia"]["id"], ba, "800")
+    E("2025-05-01", "Transferência entre contas", bb, ba, "1500")
+    E("2025-06-01", "Serviço a prazo", k["clientes"]["id"], k["receita_servicos"]["id"], "700")  # sem caixa
+    return k, c, ba, bb
+
+
+def test_dfc_direct_method(admin, company):
+    _scenario(admin, company)
+    d = admin.get(f"/api/companies/{company}/reports/cash-flow-statement?start=2025-01-01&end=2025-12-31").json()
+    assert d["confere"] is True
+    acts = {a["atividade"]: a for a in d["atividades"]}
+    assert D(acts["OPERACIONAL"]["total"]) == D("2200.00")
+    assert D(acts["INVESTIMENTO"]["total"]) == D("-2000.00")
+    assert D(acts["FINANCIAMENTO"]["total"]) == D("15000.00")
+    assert D(d["variacao_liquida"]) == D("15200.00") == D(d["saldo_final"])
+    # Transferência entre contas próprias não aparece
+    assert all("Transfer" not in l["descricao"] for a in d["atividades"] for l in a["linhas"])
+    r = admin.get(f"/api/companies/{company}/reports/cash-flow-statement?start=2025-12-31&end=2025-01-01")
+    assert r.status_code == 422
+
+
+def test_dmpl_and_dlpa_follow_closing_and_distribution(admin, company):
+    k, c, ba, _ = _scenario(admin, company)
+    assert admin.post(f"/api/companies/{company}/fiscal-years/2025/close").status_code == 200
+    d = admin.get(f"/api/companies/{company}/reports/equity-statement?start=2025-01-01&end=2025-12-31").json()
+    assert d["confere"] is True
+    rows = {m["descricao"]: m for m in d["movimentos"]}
+    cols = {col["nome"]: col["id"] for col in d["colunas"]}
+    capital_col = next(v for n, v in cols.items() if "CAPITAL" in n.upper())
+    assert D(rows["Integralização e aumento de capital / aportes"]["valores"][capital_col]) == D("10000.00")
+    assert D(rows["Resultado líquido do período"]["total"]) == D("2900.00")
+    assert D(d["saldo_final"]["total"]) == D("12900.00")
+
+    # 2026: distribuição de lucros e constituição de reserva
+    post_entry(admin, company, "2026-02-01", "Distribuição de lucros", [
+        {"account_id": k["lucros_acumulados"]["id"], "debit": "1000"}, {"account_id": k["lucros_distribuir"]["id"], "credit": "1000"}])
+    post_entry(admin, company, "2026-02-02", "Reserva legal", [
+        {"account_id": k["lucros_acumulados"]["id"], "debit": "145"}, {"account_id": c["2.3.2.01"]["id"], "credit": "145"}])
+    d = admin.get(f"/api/companies/{company}/reports/equity-statement?start=2026-01-01&end=2026-12-31").json()
+    assert d["confere"] is True
+    labels = [m["descricao"] for m in d["movimentos"]]
+    assert "Distribuição de lucros e devoluções aos sócios" in labels
+    assert "Constituição de reservas e transferências entre contas do PL" in labels
+
+    dl = admin.get(f"/api/companies/{company}/reports/retained-earnings?start=2026-01-01&end=2026-12-31").json()
+    assert D(dl["saldo_inicial"]) == D("2900.00")
+    assert D(dl["saldo_final"]) == D("1755.00")
+    assert sum(D(m["valor"]) for m in dl["movimentos"]) == D("-1145.00")
+
+
+def test_notes_are_written_by_user_and_audited(admin, company):
+    n = admin.get(f"/api/companies/{company}/reports/notes/2025").json()
+    assert n["salvo"] is False and n["secoes"] and all(s["texto"] == "" for s in n["secoes"])
+    # Sem texto redigido não há o que exportar
+    assert admin.get(f"/api/companies/{company}/reports/export/notes?year=2025&format=pdf").status_code == 422
+    secs = [{"titulo": "Contexto operacional", "texto": "A empresa presta serviços de consultoria."}]
+    r = admin.put(f"/api/companies/{company}/reports/notes/2025", json={"secoes": secs})
+    assert r.status_code == 200 and r.json()["salvo"] is True
+    r = admin.get(f"/api/companies/{company}/reports/export/notes?year=2025&format=csv")
+    assert r.status_code == 200 and "consultoria" in r.content.decode("utf-8-sig")
+    actions = [a["acao"] for a in admin.get("/api/audit").json()]
+    assert "notas.salvar" in actions
+
+
+def test_exports_in_all_formats(admin, company):
+    k, c, ba, _ = _scenario(admin, company)
+    base = f"/api/companies/{company}/reports/export"
+    q = "start=2025-01-01&end=2025-12-31"
+    for name, params in [("trial-balance", q), ("balance-sheet", "at=2025-12-31"), ("income-statement", q), ("journal", q),
+                         ("ledger", f"{q}&account_id={ba}"), ("cash-flow-statement", q), ("equity-statement", q),
+                         ("retained-earnings", q)]:
+        for fmt, magic in (("pdf", b"%PDF"), ("xlsx", b"PK"), ("csv", None)):
+            r = admin.get(f"{base}/{name}?{params}&format={fmt}")
+            assert r.status_code == 200, (name, fmt, r.text)
+            assert "attachment" in r.headers["content-disposition"]
+            if magic:
+                assert r.content.startswith(magic), (name, fmt)
+    # Conteúdo do CSV e do XLSX da DRE
+    r = admin.get(f"{base}/income-statement?{q}&format=csv")
+    rows = list(csv.reader(io.StringIO(r.content.decode("utf-8-sig")), delimiter=";"))
+    assert any("2.900,00" in cell for row in rows for cell in row)
+    wb = load_workbook(io.BytesIO(admin.get(f"{base}/trial-balance?{q}&format=xlsx").content))
+    assert wb.active.max_row > 5
+    assert admin.get(f"{base}/income-statement?{q}&format=docx").status_code == 422
+    assert admin.get(f"{base}/inexistente?{q}&format=pdf").status_code == 404
+    assert admin.get(f"{base}/trial-balance?format=pdf").status_code == 422

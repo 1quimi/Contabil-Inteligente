@@ -6,6 +6,7 @@ from app.models.accounting import (  # noqa: F401
     AccountType,
     CostCenter,
     CostCenterKind,
+    DfcGroup,
     DreGroup,
     EntryOrigin,
     EntryStatus,
@@ -28,4 +29,15 @@ from app.models.banking import (  # noqa: F401
     ReconMethod,
     TxNature,
     TxStatus,
+)
+from app.models.finance import (  # noqa: F401
+    BankTransfer,
+    FinancialNotes,
+    Party,
+    PartyKind,
+    Settlement,
+    SettlementStatus,
+    Title,
+    TitleKind,
+    TitleStatus,
 )

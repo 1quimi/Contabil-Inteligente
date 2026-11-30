@@ -1,7 +1,8 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.deps import CompanyCtx, company_role, current_user, require
@@ -13,14 +14,15 @@ from app.models import (
     BankTransaction,
     Company,
     EntryOrigin,
+    FinancialNotes,
     JournalEntry,
     JournalLine,
     OfxImport,
     TxStatus,
     User,
 )
-from app.services import reports
-from app.services.common import money
+from app.services import export, reports, statements
+from app.services.common import DomainError, audit, money
 from app.services.permissions import has_permission
 
 router = APIRouter(tags=["relatórios"])
@@ -142,3 +144,125 @@ def overview(user: User = Depends(current_user), db=Depends(get_db)):
                        if last_import and last_import < date.today() - timedelta(days=35) else [])})
     return {"empresas": len(out), "lancamentos": sum(e["lancamentos"] for e in out),
             "empresas_com_pendencias": sum(1 for e in out if e["pendencias"]), "itens": out}
+
+
+# ------------------------------------------------------------------ DFC, DMPL, DLPA e notas explicativas
+
+@router.get(P + "/cash-flow-statement")
+def cash_flow_statement(start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return statements.cash_flow_statement(ctx.db, ctx.company_id, start, end)
+
+
+@router.get(P + "/equity-statement")
+def equity_statement(start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return statements.equity_statement(ctx.db, ctx.company_id, start, end)
+
+
+@router.get(P + "/retained-earnings")
+def retained_earnings(start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return statements.retained_earnings_statement(ctx.db, ctx.company_id, start, end)
+
+
+# Estrutura usual das notas explicativas (NBC TG 1000 / ITG 1000). Os textos ficam vazios:
+# o conteúdo é redigido pelo contador responsável, nunca gerado automaticamente.
+DEFAULT_NOTE_TITLES = [
+    "Contexto operacional",
+    "Base de preparação e apresentação das demonstrações contábeis",
+    "Principais práticas contábeis",
+    "Caixa e equivalentes de caixa",
+    "Contas a receber de clientes",
+    "Estoques",
+    "Imobilizado e intangível",
+    "Fornecedores",
+    "Obrigações trabalhistas e tributárias",
+    "Empréstimos e financiamentos",
+    "Patrimônio líquido",
+    "Receita operacional",
+    "Contingências",
+    "Eventos subsequentes",
+]
+
+
+class NoteSection(BaseModel):
+    titulo: str = Field(min_length=2, max_length=200)
+    texto: str = Field("", max_length=20000)
+
+
+class NotesIn(BaseModel):
+    secoes: list[NoteSection] = Field(max_length=60)
+
+
+def _notes(db, company_id: int, year: int) -> dict:
+    n = db.scalar(select(FinancialNotes).where(FinancialNotes.company_id == company_id, FinancialNotes.year == year))
+    if n is None:
+        return {"ano": year, "salvo": False, "atualizado_em": None, "secoes": [{"titulo": t, "texto": ""} for t in DEFAULT_NOTE_TITLES]}
+    return {"ano": year, "salvo": True, "atualizado_em": n.updated_at, "secoes": n.sections}
+
+
+@router.get(P + "/notes/{year}")
+def get_notes(year: int, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return _notes(ctx.db, ctx.company_id, year)
+
+
+@router.put(P + "/notes/{year}")
+def put_notes(year: int, body: NotesIn, ctx: CompanyCtx = Depends(require("relatorios.notas"))):
+    if not 1900 <= year <= 2200:
+        raise DomainError("Exercício inválido.")
+    secs = [{"titulo": s.titulo.strip(), "texto": s.texto} for s in body.secoes]
+    n = ctx.db.scalar(select(FinancialNotes).where(FinancialNotes.company_id == ctx.company_id, FinancialNotes.year == year))
+    before = {"secoes": n.sections} if n else None
+    if n is None:
+        n = FinancialNotes(company_id=ctx.company_id, year=year, sections=secs, updated_by=ctx.user.id)
+        ctx.db.add(n)
+    else:
+        n.sections = secs
+        n.updated_by = ctx.user.id
+    ctx.db.flush()
+    audit(ctx.db, ctx.user, "notas.salvar", "financial_notes", n.id, company_id=ctx.company_id, before=before, after={"secoes": secs})
+    ctx.db.commit()
+    return _notes(ctx.db, ctx.company_id, year)
+
+
+# ------------------------------------------------------------------ exportação PDF / Excel / CSV
+
+def _req(v, name):
+    if v is None:
+        raise DomainError(f"Parâmetro obrigatório: {name}.")
+    return v
+
+
+@router.get(P + "/export/{name}")
+def export_report(name: str, format: str = "pdf", start: date | None = None, end: date | None = None, at: date | None = None,
+                  compare_at: date | None = None, compare_start: date | None = None, compare_end: date | None = None,
+                  account_id: int | None = None, year: int | None = None, todas: bool = False,
+                  ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    db, cid = ctx.db, ctx.company_id
+    company = f"{ctx.company.razao_social} - CNPJ {ctx.company.cnpj}"
+    if name == "trial-balance":
+        t = export.trial_balance_table(reports.trial_balance(db, cid, _req(start, "start"), _req(end, "end"), not todas), company)
+    elif name == "balance-sheet":
+        t = export.balance_sheet_table(reports.balance_sheet(db, cid, _req(at, "at"), compare_at, start), company)
+    elif name == "income-statement":
+        t = export.income_statement_table(reports.income_statement(db, cid, _req(start, "start"), _req(end, "end"),
+                                                                   compare_start, compare_end), company)
+    elif name == "journal":
+        t = export.journal_table(reports.journal_book(db, cid, _req(start, "start"), _req(end, "end")), company, start, end)
+    elif name == "ledger":
+        t = export.ledger_table(reports.general_ledger(db, cid, _req(account_id, "account_id"), _req(start, "start"), _req(end, "end")), company)
+    elif name == "cash-flow-statement":
+        t = export.dfc_table(statements.cash_flow_statement(db, cid, _req(start, "start"), _req(end, "end")), company)
+    elif name == "equity-statement":
+        t = export.dmpl_table(statements.equity_statement(db, cid, _req(start, "start"), _req(end, "end")), company)
+    elif name == "retained-earnings":
+        t = export.dlpa_table(statements.retained_earnings_statement(db, cid, _req(start, "start"), _req(end, "end")), company)
+    elif name == "notes":
+        t = export.notes_table(_notes(db, cid, _req(year, "year")), company)
+        if not t.rows:
+            raise DomainError("Nenhuma nota explicativa redigida para este exercício.")
+    else:
+        raise DomainError("Relatório não encontrado.", status_code=404)
+    data, mime, ext = export.render(t, format)
+    audit(db, ctx.user, "relatorio.exportar", "report", None, company_id=cid, after={"relatorio": name, "formato": format})
+    db.commit()
+    fname = f"{name}-{cid}-{date.today().isoformat()}.{ext}"
+    return Response(content=data, media_type=mime, headers={"Content-Disposition": f'attachment; filename="{fname}"'})
