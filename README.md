@@ -73,7 +73,7 @@ Requisito: [Python 3.12+](https://www.python.org/downloads/). Não precisa insta
 2. Na primeira vez o script prepara tudo dentro da pasta `.local` (alguns minutos): ambiente Python da API com um
    PostgreSQL embutido (pacote `pgserver`), Node.js portátil baixado de nodejs.org (conferido pelo SHA-256) e o build das
    telas. Nas próximas vezes abre em segundos.
-3. O navegador abre em http://localhost:3000. Deixe a janela preta aberta enquanto usa; fechar a janela desliga o sistema.
+3. O navegador abre em http://localhost:3000. Deixe a janela preta aberta enquanto usa; fechar a janela desliga o sistema (o banco é desligado com calma). Ctrl+C e cliques na janela preta são ignorados de propósito, para não derrubar o banco por acidente.
 
 Os dados ficam em `.local\pgdata` (banco) e `.local\chave-criptografia.key` (chave de criptografia). Apagar a pasta
 `.local` **apaga tudo**. Backup: `scripts\local\backup.bat` grava banco e chave na pasta `backups\`.

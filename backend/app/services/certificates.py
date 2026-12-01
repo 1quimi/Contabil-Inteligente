@@ -119,9 +119,12 @@ def validity(c: Certificate, now: datetime | None = None) -> dict:
 
 
 def log_use(db: Session, c: Certificate, user: User | None, action: str, detail: str | None = None, *, company_id=None,
-            success: bool = True) -> None:
-    db.add(CertificateUse(certificate_id=c.id, company_id=company_id, user_id=user.id if user else None, action=action,
-                          detail=(detail or "")[:300] or None, success=success))
+            success: bool = True, at=None) -> None:
+    use = CertificateUse(certificate_id=c.id, company_id=company_id, user_id=user.id if user else None, action=action,
+                         detail=(detail or "")[:300] or None, success=success)
+    if at is not None:
+        use.created_at = at
+    db.add(use)
 
 
 # ------------------------------------------------------------------ Windows (CurrentUser\My)

@@ -1,5 +1,6 @@
 "use client";
 import { Plus, Trash2 } from "lucide-react";
+import Link from "next/link";
 import { Fragment, useState } from "react";
 import { AccountSelect } from "@/components/account-select";
 import { useApp, useData } from "@/components/app-context";
@@ -51,7 +52,10 @@ function Lancamentos({ cid }: { cid: number }) {
                     <td className={td}>{e.status === "ESTORNADO" ? <Badge tone="red">Estornado</Badge> : <Badge tone="green">Contabilizado</Badge>}</td>
                     <td className={td + " text-right"}><Money value={e.total} /></td>
                     <td className={td + " text-right"} onClick={(ev) => ev.stopPropagation()}>
-                      {can("contabil.estornar") && e.status === "CONTABILIZADO" && e.origem !== "ESTORNO" && <button className="text-neg hover:underline" onClick={() => setReversing(e)}>Estornar</button>}
+                      <div className="flex flex-col items-end gap-1">
+                        {e.origem === "BANCO" && e.status === "CONTABILIZADO" && can("banco.classificar") && <Link className="text-navy-700 hover:underline" href="/bancos/movimentacoes?status=CONTABILIZADO" title="Trocar conta, centro de custo ou histórico desta movimentação do extrato">Editar no extrato</Link>}
+                        {can("contabil.estornar") && e.status === "CONTABILIZADO" && e.origem !== "ESTORNO" && <button className="text-neg hover:underline" onClick={() => setReversing(e)}>Estornar</button>}
+                      </div>
                     </td>
                   </tr>
                   {open === e.id && (

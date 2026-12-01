@@ -156,3 +156,51 @@ def test_batch_approval_refuses_low_confidence(admin, company):
     assert approved and not (approved & pix_ids)
     tb = admin.get(f"/api/companies/{company}/reports/trial-balance?start=2026-01-01&end=2026-01-31").json()
     assert tb["total_debitos"] == tb["total_creditos"]
+
+
+def test_edit_posted_transaction_reverses_and_reposts(admin, company):
+    k = accounts_by_key(admin, company)
+    _bank(admin, company)
+    _upload(admin, company, "itau_sgml.ofx")
+    pix = next(t for t in _txs(admin, company) if t["descricao"].startswith("PIX ENVIADO"))
+    r = admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/approve", json={"account_id": k["despesa_honorarios_contabeis"]["id"]})
+    first = r.json()["lancamento_id"]
+    t = next(t for t in _txs(admin, company) if t["id"] == pix["id"])
+    assert t["contabilizacao"]["account_id"] == k["despesa_honorarios_contabeis"]["id"] and t["contabilizacao"]["editavel"]
+    # Corrige a conta e o histórico: o lançamento anterior é estornado, nunca apagado
+    r = admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/edit", json={
+        "account_id": k["despesa_servicos_terceiros"]["id"], "history": "Serviço de manutenção - João da Silva ME"})
+    assert r.status_code == 200, r.text
+    old = admin.get(f"/api/companies/{company}/entries/{first}").json()
+    assert old["status"] == "ESTORNADO"
+    new = admin.get(f"/api/companies/{company}/entries/{r.json()['lancamento_id']}").json()
+    assert new["historico"] == "Serviço de manutenção - João da Silva ME" and new["data"] == pix["data"]
+    assert Decimal(new["total"]) == Decimal("180.00")
+    t = next(t for t in _txs(admin, company) if t["id"] == pix["id"])
+    assert t["status"] == "CONTABILIZADO" and t["contabilizacao"]["account_id"] == k["despesa_servicos_terceiros"]["id"]
+    # O Diário traz original, estorno e novo lançamento, todos marcados como do extrato bancário
+    book = admin.get(f"/api/companies/{company}/reports/journal?start=2026-01-01&end=2026-12-31").json()
+    origins = [(e["origem"], e["bancario"]) for e in book if e["id"] in (first, new["id"])]
+    assert origins == [("BANCO", True), ("BANCO", True)]
+    tb = admin.get(f"/api/companies/{company}/reports/trial-balance?start=2026-01-01&end=2026-01-31").json()
+    assert tb["total_debitos"] == tb["total_creditos"]
+    # Desfazer: estorna e devolve para pendente
+    r = admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/undo", json={"reason": "Lançado na conta errada"})
+    assert r.status_code == 200, r.text
+    t = next(t for t in _txs(admin, company) if t["id"] == pix["id"])
+    assert t["status"] == "PENDENTE" and t["contabilizacao"] is None
+    r = admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/undo", json={"reason": "De novo, por engano"})
+    assert r.status_code == 409
+
+
+def test_edit_blocked_in_closed_period(admin, company):
+    k = accounts_by_key(admin, company)
+    _bank(admin, company)
+    _upload(admin, company, "itau_sgml.ofx")
+    pix = next(t for t in _txs(admin, company) if t["descricao"].startswith("PIX ENVIADO"))
+    admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/approve", json={"account_id": k["despesa_honorarios_contabeis"]["id"]})
+    assert admin.post(f"/api/companies/{company}/periods/2026/1/close").status_code == 200
+    r = admin.post(f"/api/companies/{company}/bank-transactions/{pix['id']}/edit", json={"account_id": k["despesa_servicos_terceiros"]["id"]})
+    assert r.status_code == 409 and "encerrado" in r.json()["detail"]
+    t = next(t for t in _txs(admin, company) if t["id"] == pix["id"])
+    assert t["contabilizacao"]["account_id"] == k["despesa_honorarios_contabeis"]["id"]

@@ -3,6 +3,7 @@ import { RefreshCw, Send } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
+import { ImportTab } from "@/components/esocial-import";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, PageHeader, Select, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -12,7 +13,7 @@ export default function Page() {
   return <CompanyPage perm="esocial.ver">{(cid) => <ESocial cid={cid} />}</CompanyPage>;
 }
 
-const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["config", "Configuração"]] as const;
+const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["importar", "Importar do eSocial"], ["config", "Configuração"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 const SITUACAO: Record<string, [string, "gray" | "green" | "red" | "amber" | "blue"]> = {
@@ -42,16 +43,17 @@ function ESocial({ cid }: { cid: number }) {
             <Alert tone="amber">Antes de transmitir: <ul className="ml-4 list-disc">{c.pendencias.map((p: string) => <li key={p}>{p}</li>)}</ul></Alert>
           )}
           {msg && <Alert tone="green">{msg}</Alert>}
-          <div className="mb-3 flex gap-1 border-b border-slate-200">
+          <div className="mb-3 flex gap-1 overflow-x-auto border-b border-slate-200">
             {TABS.map(([k, l]) => (
               <button key={k} onClick={() => { setTab(k); setMsg(null); }}
-                className={cx("-mb-px border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-700 font-medium text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{l}</button>
+                className={cx("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-700 font-medium text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{l}</button>
             ))}
           </div>
           {tab === "pendencias" && <Generate cid={cid} onDone={(m) => { notify(m); setTab("eventos"); }} />}
           {tab === "eventos" && <Events cid={cid} cfg={c} onSent={(m) => { notify(m); setTab("lotes"); }} />}
           {tab === "lotes" && <Batches cid={cid} />}
-          {tab === "config" && <Config cid={cid} c={c} onSaved={(d) => { cfg.setData(d); setMsg("Configuração salva."); }} />}
+          {tab === "importar" && <ImportTab cid={cid} onImported={() => cfg.refresh()} />}
+          {tab === "config" && <Config cid={cid} c={c} onSaved={(d) => { cfg.setData(d); setMsg("Configuração salva."); }} onImport={() => setTab("importar")} />}
         </>
       )}
     </div>
@@ -253,7 +255,7 @@ const CLASS_TRIB: Record<string, string> = {
   "04": "04 · MEI", "99": "99 · Pessoa jurídica em geral",
 };
 
-function Config({ cid, c, onSaved }: { cid: number; c: any; onSaved: (d: any) => void }) {
+function Config({ cid, c, onSaved, onImport }: { cid: number; c: any; onSaved: (d: any) => void; onImport: () => void }) {
   const { can } = useApp();
   const edit = can("esocial.enviar");
   const certs = useData<any>(() => (edit ? api(`/companies/${cid}/esocial/certificates`) : null), [cid, edit]);
@@ -309,11 +311,16 @@ function Config({ cid, c, onSaved }: { cid: number; c: any; onSaved: (d: any) =>
           )}
           <Field label="FPAS (Tabela 04)" hint="Ex.: 515 para comércio e serviços"><Input disabled={!edit} value={f.fpas} onChange={set("fpas")} /></Field>
           <Field label="Código de terceiros" hint="Ex.: 0115 para FPAS 515"><Input disabled={!edit} value={f.cod_tercs} onChange={set("cod_tercs")} /></Field>
-          <Field label="CNPJ do sindicato da categoria"><Input disabled={!edit} value={f.cnpj_sindicato} onChange={set("cnpj_sindicato")} /></Field>
-          <Field label="Mês da data-base da categoria"><Input disabled={!edit} type="number" min={1} max={12} value={f.data_base} onChange={set("data_base")} /></Field>
+          <Field label="CNPJ do sindicato da categoria (opcional)" hint="Pode ficar em branco. Só a admissão precisa dele, e cada funcionário pode ter o seu."><Input disabled={!edit} value={f.cnpj_sindicato} onChange={set("cnpj_sindicato")} /></Field>
+          <Field label="Mês da data-base da categoria (opcional)"><Input disabled={!edit} type="number" min={1} max={12} value={f.data_base} onChange={set("data_base")} /></Field>
           <Field label="Início das informações (AAAA-MM)" hint="Mês a partir do qual a empresa informa o eSocial (início de validade das tabelas)."><Input disabled={!edit} value={f.start_period} onChange={set("start_period")} placeholder="2026-01" /></Field>
           <Field label="Desoneração da folha"><Select disabled={!edit} value={f.ind_des_folha} onChange={set("ind_des_folha")}><option value={0}>Não aplicável</option><option value={1}>Empresa enquadrada (Lei 12.546/2011)</option></Select></Field>
           <Field label="Registro eletrônico de empregados"><Select disabled={!edit} value={f.ind_opt_reg_eletron} onChange={set("ind_opt_reg_eletron")}><option value={1}>Optou pelo registro eletrônico</option><option value={0}>Não optou</option></Select></Field>
+        </div>
+        <div className="rounded-md border border-slate-200 bg-slate-50 p-3 text-sm text-slate-600">
+          A empresa já envia o eSocial? Salve com o certificado escolhido e use <button type="button" className="font-medium text-slate-900 underline" onClick={onImport}>Importar do eSocial</button>:
+          o sistema baixa, com o certificado, o que já foi enviado e preenche sozinho o sindicato, a data-base, a lotação, os funcionários
+          e as rubricas.
         </div>
         <p className="text-xs text-slate-500">CNPJ, CNAE e endereço vêm do cadastro da empresa; RAT e FAP vêm da configuração da folha. Certificados são cadastrados em <Link className="underline" href="/certificados">Certificados digitais</Link>.</p>
         {edit && <div className="flex justify-end"><Button loading={busy} onClick={save}>Salvar</Button></div>}

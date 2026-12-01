@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { ExportButtons, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { ExportButtons, PrintButton, ReportTitle, yearStart, Signatures } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Card, Field, Input, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -52,6 +52,7 @@ function Dre({ cid }: { cid: number }) {
           </Table>
           {data.margem_liquida !== null && <p className="mt-3 text-sm text-slate-600">Margem líquida: <b>{amount(data.margem_liquida)}%</b></p>}
           <p className="mt-1 text-xs text-slate-500">Lançamentos de encerramento (apuração do resultado) não entram na DRE.</p>
+          <Signatures cid={cid} />
         </Card>
       )}
     </div>

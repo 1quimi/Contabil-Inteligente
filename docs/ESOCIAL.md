@@ -15,8 +15,11 @@ do recibo devolvido pelo eSocial. Para começar a transmitir são necessários:
 - Alertas de vencimento aparecem com 30, 15 e 7 dias. Cada assinatura, transmissão e consulta fica registrada.
 
 ## 2. Configuração da empresa (eSocial › Configuração)
-- Classificação tributária (Tabela 08), FPAS e código de terceiros (Tabela 04), CNPJ do sindicato e data-base,
-  mês de início das informações, desoneração e opção pelo registro eletrônico.
+- Classificação tributária (Tabela 08), FPAS e código de terceiros (Tabela 04), mês de início das informações,
+  desoneração e opção pelo registro eletrônico.
+- CNPJ do sindicato da categoria e data-base são opcionais na configuração: só a admissão (S-2200) e a alteração
+  contratual (S-2206) exigem o sindicato, que pode ser informado no funcionário. Se a empresa já envia o eSocial, a
+  importação (seção 6) preenche os dois a partir das admissões já enviadas.
 - No cadastro da empresa: CNAE principal. Na configuração da folha: RAT e FAP.
 - Em cada empregado: **Funcionários › Dados do eSocial** (sexo, raça/cor, instrução, endereço com código IBGE do
   município, jornada) e data de nascimento; dependentes com data de nascimento.
@@ -46,6 +49,31 @@ Windows a conexão usa as autoridades confiáveis do próprio Windows.
 - Evento já aceito: retificação e exclusão (S-3000) ainda não estão no sistema; faça pelo portal do eSocial (o sistema
   bloqueia a geração de outro evento para a mesma referência).
 - XML transmitido nunca é alterado nem apagado (bloqueio no banco); fica disponível para download.
+
+## 6. Importar o que já está no eSocial (eSocial › Importar do eSocial)
+Para empresas que já enviavam o eSocial por outro sistema:
+- **Buscar no eSocial**: com o certificado escolhido na configuração, usa os serviços oficiais de consulta de
+  identificadores e de download de eventos (somente leitura; nada é alterado no eSocial). Busca as tabelas e, para cada
+  trabalhador, os eventos periódicos e não periódicos (admissão, alterações, afastamentos, desligamento, S-1200 e
+  S-1210), como o manual define para a consulta por trabalhador. Os CPFs vêm do cadastro e dos digitados; sem nenhum, o
+  sistema procura os trabalhadores pelas remunerações (S-1200) do último mês fechado do período.
+- **Enviar arquivos XML**: XMLs exportados pelo sistema anterior (um ou vários eventos por arquivo, ou .zip).
+- **Importar para o sistema**: cria ou completa configuração (classificação, FPAS, lotação), rubricas, funcionários
+  (dados do eSocial, dependentes, histórico de alterações, afastamentos e desligamentos) e guarda as folhas enviadas
+  como histórico somente leitura. Cada evento com recibo fica marcado como já transmitido, então o sistema não o gera de
+  novo para o mesmo ambiente. O que já está cadastrado não é sobrescrito; eventos de outro empregador são ignorados.
+
+Regras do serviço de download (Manual de Orientação do Desenvolvedor, seções 7.7.7 e 7.8.7), seguidas pelo sistema:
+- não há consultas nem downloads do dia 1 ao dia 7 de cada mês;
+- cada empregador tem no máximo 10 acessos por dia, somando consultas e downloads (configurável em
+  `CI_ESOCIAL_DOWNLOAD_DAILY_LIMIT`);
+- uma solicitação por vez; até 50 identificadores por consulta e 50 eventos por download;
+- a data final da consulta fica pelo menos uma hora antes do momento atual.
+
+A busca é feita em etapas: usa os acessos do dia, fica "Aguardando o próximo dia" e continua sozinha no próximo dia
+permitido (com o sistema aberto; se ele foi fechado no meio, continua ao abrir). Pode ser cancelada; o que já foi
+baixado fica guardado e nada é duplicado. Para trazer muitos funcionários de uma vez, os arquivos XML do sistema
+anterior são o caminho mais rápido.
 
 ## Limitações atuais
 Veja a lista em [ROADMAP.md](ROADMAP.md#fase-4-certificados-a1-e-esocial-entregue).

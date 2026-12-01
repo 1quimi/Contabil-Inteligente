@@ -7,6 +7,7 @@ os.environ.setdefault("CI_DATABASE_URL", os.environ.get("CI_TEST_DATABASE_URL",
                       "postgresql+psycopg://contabil:contabil@localhost:5432/contabil_test"))
 os.environ["CI_ENCRYPTION_KEY"] = Fernet.generate_key().decode()
 os.environ["CI_ESOCIAL_POLL_SECONDS"] = "0"
+os.environ["CI_ESOCIAL_IMPORT_SYNC"] = "1"
 
 import pytest  # noqa: E402
 from alembic import command  # noqa: E402

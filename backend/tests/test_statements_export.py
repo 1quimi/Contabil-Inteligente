@@ -122,3 +122,40 @@ def test_reversed_entries_within_period_are_not_cash_flows(admin, company):
     assert op["linhas"] == []
     cf = admin.get(f"/api/companies/{company}/cash-flow?start=2025-01-01&end=2025-01-31").json()
     assert D(cf["meses"][0]["saidas"]) == 0 and D(cf["meses"][0]["entradas"]) == D("1000.00")
+
+
+def test_statements_carry_accountant_and_legal_signatures(admin, company):
+    k, c, ba, _ = _scenario(admin, company)
+    base = f"/api/companies/{company}/reports/export"
+    # Sem cadastro: linhas em branco para assinatura manual, sem inventar nomes
+    sig = admin.get(f"/api/companies/{company}/reports/signatures").json()
+    assert [s["faltando"] for s in sig] == [True, True] and sig[1]["cargo"].startswith("Contador(a) - CRC")
+    body = admin.get(f"/api/companies/{company}").json()
+    body.update({"responsavel_nome": "Maria Souza", "contador_nome": "Carlos Lima", "contador_crc": "1SP123456/O-0",
+                 "contador_cpf": None, "responsavel_cpf": None})
+    r = admin.put(f"/api/companies/{company}", json={k2: v for k2, v in body.items() if k2 in (
+        "razao_social", "cnpj", "regime_tributario", "responsavel_nome", "contador_nome", "contador_crc")})
+    assert r.status_code == 200, r.text
+    sig = admin.get(f"/api/companies/{company}/reports/signatures").json()
+    assert sig == [{"nome": "Maria Souza", "cargo": "Representante legal", "faltando": False},
+                   {"nome": "Carlos Lima", "cargo": "Contador(a) - CRC 1SP123456/O-0", "faltando": False}]
+    rows = list(csv.reader(io.StringIO(admin.get(f"{base}/balance-sheet?at=2025-12-31&format=csv").content.decode("utf-8-sig")), delimiter=";"))
+    assert ["Maria Souza", "Carlos Lima"] in rows and ["Representante legal", "Contador(a) - CRC 1SP123456/O-0"] in rows
+    wb = load_workbook(io.BytesIO(admin.get(f"{base}/income-statement?start=2025-01-01&end=2025-12-31&format=xlsx").content))
+    values = [[c2.value for c2 in row] for row in wb.active.iter_rows()]
+    assert any(v and v[0] == "Maria Souza" and v[1] == "Carlos Lima" for v in values)
+    pdf = admin.get(f"{base}/balance-sheet?at=2025-12-31&format=pdf")
+    assert pdf.status_code == 200 and pdf.content.startswith(b"%PDF")
+    # O razão de uma conta não leva assinaturas
+    rows = list(csv.reader(io.StringIO(admin.get(f"{base}/ledger?start=2025-01-01&end=2025-12-31&account_id={ba}&format=csv").content.decode("utf-8-sig")), delimiter=";"))
+    assert ["Maria Souza", "Carlos Lima"] not in rows
+
+
+def test_account_name_can_be_edited(admin, company):
+    k = accounts_by_key(admin, company)
+    acc = k["despesa_energia"]
+    r = admin.patch(f"/api/companies/{company}/accounts/{acc['id']}", json={"name": "  Energia elétrica - matriz  "})
+    assert r.status_code == 200, r.text
+    assert r.json()["nome"] == "Energia elétrica - matriz" and r.json()["codigo"] == acc["codigo"]
+    assert admin.patch(f"/api/companies/{company}/accounts/{acc['id']}", json={"name": " "}).status_code == 422
+    assert admin.patch(f"/api/companies/{company}/accounts/{acc['id']}", json={"name": None}).status_code == 422
