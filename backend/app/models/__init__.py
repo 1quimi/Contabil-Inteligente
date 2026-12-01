@@ -68,3 +68,4 @@ from app.models.esocial import (  # noqa: F401
     ESocialImportJob,
     ESocialStatus,
 )
+from app.models.fiscal import FatorRMonth, NfseDocument, NfseSync  # noqa: F401

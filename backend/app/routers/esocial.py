@@ -339,6 +339,14 @@ def import_apply(ctx: CompanyCtx = Depends(require("esocial.gerar"))):
     return res
 
 
+@router.post(P + "/import/registrations")
+def import_registrations(ctx: CompanyCtx = Depends(require("folha.editar"))):
+    from app.services.payroll_import import complete_registrations
+    res = complete_registrations(ctx.db, ctx.company, ctx.user)
+    ctx.db.commit()
+    return res
+
+
 @router.get(P + "/import/payrolls")
 def import_payrolls(periodo: str | None = None, ctx: CompanyCtx = Depends(require("folha.ver"))):
     return imp.payroll_history(ctx.db, ctx.company, periodo)

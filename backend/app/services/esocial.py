@@ -338,6 +338,7 @@ def generate_leave(db: Session, company: Company, user: User, history_id: int) -
 
 def _items(slip: Payslip, run_kind: str) -> list[dict]:
     acc: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
+    qtd: dict[str, Decimal] = defaultdict(lambda: Decimal("0"))
     for it in slip.items:
         try:
             code = codigo_esocial(it, run_kind)
@@ -345,7 +346,14 @@ def _items(slip: Payslip, run_kind: str) -> list[dict]:
             raise DomainError(str(ex))
         if code:
             acc[code] += Decimal(it["valor"])
-    return [{"codRubr": c, "ideTabRubr": ID_TABELA, "vrRubr": v} for c, v in sorted(acc.items()) if v > 0]
+            m = re.match(r"\s*(\d+(?:[.,]\d+)?)\s*(h|dias?)\b", it.get("referencia") or "")
+            if code in QTD_RUBRICAS and m and Decimal(it["valor"]) > 0:
+                qtd[code] += Decimal(m.group(1).replace(",", "."))  # horas extras (horas) e faltas (dias)
+    return [{"codRubr": c, "ideTabRubr": ID_TABELA, "qtdRubr": qtd[c].quantize(Decimal("0.01")) if qtd.get(c) else None, "vrRubr": v}
+            for c, v in sorted(acc.items()) if v > 0]
+
+
+QTD_RUBRICAS = {"002", "003", "501"}
 
 
 def dm_dev(run: PayrollRun) -> str:

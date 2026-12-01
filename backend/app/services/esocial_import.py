@@ -46,7 +46,8 @@ from app.services import esocial as es
 from app.services.common import DomainError, audit, only_digits, valid_cnpj, valid_cpf
 from app.services.employees import add_event
 
-ORDEM = ["S-1000", "S-1005", "S-1020", "S-1010", "S-2200", "S-2206", "S-2230", "S-2299", "S-1200", "S-1210", "S-1299"]
+ORDEM = ["S-1000", "S-1005", "S-1020", "S-1010", "S-2200", "S-2300", "S-2206", "S-2230", "S-2299", "S-2399", "S-1200", "S-1210",
+         "S-1299"]
 TABELAS = ("S-1000", "S-1005", "S-1010", "S-1020")
 PERIODICOS = ("S-1200", "S-1210")
 SUCESSO = {"200", "201", "202"}
@@ -667,6 +668,49 @@ def _apply_admission(db, company, user, dl, info) -> str:
     return msg
 
 
+def _apply_tsv(db, company, user, dl, info) -> str:
+    """S-2300: sócios e diretores (categorias 721 a 723) viram cadastro de sócio; as demais categorias ficam registradas."""
+    from app.services.payroll_import import SOCIO_CATEGS, link_worker
+    cpf = only_digits(info.get("cpf"))
+    if not valid_cpf(cpf):
+        raise DomainError("CPF do trabalhador inválido no evento.")
+    categ = info.get("cod_categ") or ""
+    emp = _find_emp(db, company, cpf)
+    if categ not in SOCIO_CATEGS:
+        _register(db, company, user, dl, f"S-2300:cpf:{blind_index(cpf)[:16]}", f"início de trabalhador sem vínculo (categoria {categ})")
+        return (f"Trabalhador sem vínculo da categoria {categ}: a folha do sistema calcula empregados e sócios; "
+                "o evento fica registrado como já enviado.")
+    if emp is None:
+        if not info.get("inicio"):
+            raise DomainError("Evento sem data de início.")
+        sal = _monthly(info.get("salario"), info.get("und_salario"), None)
+        emp = Employee(company_id=company.id, registration=_registration(db, company, info.get("matricula"), cpf),
+                       kind=WorkerKind.SOCIO, name=(info.get("nome") or "Sócio sem nome no evento")[:200], cpf=cpf,
+                       cpf_hash=blind_index(cpf), birth_date=info.get("nascimento"), email=info.get("email") or None,
+                       admission_date=info["inicio"], contract_type=ContractType.NAO_SE_APLICA,
+                       job_title=(info.get("cargo") or SOCIO_CATEGS[categ])[:120], cbo=only_digits(info.get("cbo"))[:6] or None,
+                       salary=sal, weekly_hours=Decimal("44"), status=EmployeeStatus.ATIVO,
+                       esocial={**_esocial_fields(info), "cod_categ": categ},
+                       notes=f"Importado do eSocial (S-2300, recibo {dl.receipt or 'não informado'})."
+                             + ("" if sal > 0 else " Pró-labore preenchido pela folha importada, se houver: confira."))
+        db.add(emp)
+        db.flush()
+        add_event(db, emp, emp.admission_date, "ADMISSAO", f"Início como {emp.job_title} (importado do eSocial)",
+                  {"salario": sal, "cargo": emp.job_title}, user)
+        msg = f"Sócio/diretor {emp.name} cadastrado."
+    else:
+        if emp.kind == WorkerKind.SOCIO and info.get("inicio") and "início estimado" in (emp.notes or "").lower():
+            emp.admission_date = info["inicio"]  # a data do S-2300 substitui a estimada pela primeira folha
+        if not emp.birth_date and info.get("nascimento"):
+            emp.birth_date = info["nascimento"]
+        emp.esocial = {**_esocial_fields(info), "cod_categ": categ, **(emp.esocial or {})}
+        msg = f"Sócio/diretor {emp.name} já existia: dados do eSocial completados."
+    dl.employee_id = emp.id
+    link_worker(db, company, emp)
+    _register(db, company, user, dl, f"S-2300:emp:{emp.id}", f"início de {emp.name}", emp.id)
+    return msg
+
+
 def _need_emp(db, company, info) -> Employee:
     emp = _find_emp(db, company, only_digits(info.get("cpf")))
     if emp is None:
@@ -772,6 +816,17 @@ def apply_one(db: Session, company: Company, user: User, dl: ESocialDownload) ->
         dl.employee_id = emp.id
         _register(db, company, user, dl, f"S-2299:emp:{emp.id}", f"desligamento de {emp.name}", emp.id)
         return f"Desligamento de {emp.name} registrado."
+    if t == "S-2300":
+        return _apply_tsv(db, company, user, dl, info)
+    if t == "S-2399":
+        emp = _need_emp(db, company, info)
+        if not info.get("data"):
+            raise DomainError("Término sem data.")
+        emp.termination_date, emp.status = info["data"], EmployeeStatus.DESLIGADO
+        add_event(db, emp, info["data"], "DESLIGAMENTO", "Término do trabalhador sem vínculo (importado do eSocial)", {}, user)
+        dl.employee_id = emp.id
+        _register(db, company, user, dl, f"S-2399:emp:{emp.id}", f"término de {emp.name}", emp.id)
+        return f"Término de {emp.name} registrado."
     if t in ("S-1200", "S-1210"):
         emp = _find_emp(db, company, only_digits(info.get("cpf")))
         per = info.get("periodo")
@@ -794,6 +849,12 @@ def _sort_key(dl: ESocialDownload, info_cache: dict) -> tuple:
 
 
 def apply(db: Session, company: Company, user: User) -> dict:
+    # Eventos baixados antes de o sistema saber importá-los (ex.: S-2300) voltam para a fila.
+    for dl in db.scalars(select(ESocialDownload).where(ESocialDownload.company_id == company.id,
+                                                       ESocialDownload.status == "IGNORADO",
+                                                       ESocialDownload.event_type.in_(list(D.IMPORTAVEIS)),
+                                                       ESocialDownload.message.like("O sistema não importa%"))):
+        dl.status, dl.message = "BAIXADO", None
     rows = db.scalars(select(ESocialDownload).where(ESocialDownload.company_id == company.id,
                                                     ESocialDownload.status.in_(["BAIXADO", "ERRO"]))).all()
     cache = {}
@@ -815,8 +876,16 @@ def apply(db: Session, company: Company, user: User) -> dict:
             dl.status = "ERRO"
             dl.message = (ex.message if isinstance(ex, DomainError) else f"{type(ex).__name__}: {ex}")[:500]
             counts["erros"] += 1
+    from app.services.payroll_import import complete_registrations
+    sp = db.begin_nested()
+    try:
+        cad = complete_registrations(db, company, user)
+        sp.commit()
+    except Exception as ex:  # noqa: BLE001 - a importação vale mesmo se o aproveitamento dos cadastros falhar
+        sp.rollback()
+        cad = {"avisos": [f"Cadastros pelas folhas importadas não concluídos: {ex}"]}
     audit(db, user, "esocial.importar", "company", company.id, company_id=company.id, after=dict(counts))
-    return dict(counts)
+    return {**dict(counts), "cadastros": cad}
 
 
 # ------------------------------------------------------------------ histórico de folhas importadas
