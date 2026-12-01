@@ -1,3 +1,7 @@
+import asyncio
+import contextlib
+import logging
+from contextlib import asynccontextmanager
 from decimal import Decimal
 
 import fastapi.encoders
@@ -8,13 +12,39 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.config import get_settings
-from app.routers import accounting, auth, banking, companies, finance, payroll, reports, users
+from app.routers import accounting, auth, banking, certificates, companies, esocial, finance, payroll, reports, users
 from app.services.common import DomainError
 
 # Valores monetários trafegam como texto ("1234.56") para não perder precisão em float.
 fastapi.encoders.ENCODERS_BY_TYPE[Decimal] = lambda d: format(d, "f")
 
-app = FastAPI(title="Contábil Inteligente API", version="0.1.0")
+log = logging.getLogger("contabil")
+
+
+async def _esocial_poller(seconds: int):
+    """Consulta periodicamente os lotes enviados ao eSocial até que sejam processados."""
+    from app.services.esocial import poll_pending_batches
+
+    while True:
+        await asyncio.sleep(seconds)
+        try:
+            await asyncio.to_thread(poll_pending_batches)
+        except Exception as ex:  # nunca derruba o servidor; o usuário pode consultar manualmente
+            log.warning("Consulta automática do eSocial falhou: %s", type(ex).__name__)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    seconds = get_settings().esocial_poll_seconds
+    task = asyncio.create_task(_esocial_poller(seconds)) if seconds > 0 else None
+    yield
+    if task:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+app = FastAPI(title="Contábil Inteligente API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=get_settings().cors_origins, allow_credentials=True,
                    allow_methods=["*"], allow_headers=["*"])
 
@@ -65,7 +95,8 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": "; ".join(errs), "code": "validacao"})
 
 
-for r in (auth.router, users.router, companies.router, accounting.router, banking.router, finance.router, payroll.router, reports.router):
+for r in (auth.router, users.router, companies.router, accounting.router, banking.router, finance.router, payroll.router, reports.router,
+          certificates.router, esocial.router):
     app.include_router(r)
 
 

@@ -18,6 +18,12 @@ class Settings(BaseSettings):
     lockout_minutes: int = 15
     ofx_max_bytes: int = 5 * 1024 * 1024
     cors_origins: list[str] = ["http://localhost:3000"]
+    # eSocial: arquivo com as autoridades certificadoras (ICP-Brasil) que assinam os servidores do eSocial, quando o
+    # sistema operacional não as reconhece. Vazio = usar as do sistema. Nunca desativar a verificação TLS.
+    esocial_ca_bundle: str = ""
+    # Consulta automática dos lotes enviados (segundos; 0 desliga).
+    esocial_poll_seconds: int = 120
+    pfx_max_bytes: int = 64 * 1024
 
 
 @lru_cache

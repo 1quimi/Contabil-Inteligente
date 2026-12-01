@@ -137,6 +137,13 @@ O sistema já traz as oficiais de 2025 e 2026. Quando sair uma tabela nova, cada
 preenchida com a anterior para você alterar só o que mudou). Sem tabela vigente para a competência, o cálculo é recusado
 em vez de usar valores errados. Os encargos patronais de cada empresa ficam em **Folha > Configuração**.
 
+## eSocial e certificados digitais
+
+Os eventos do eSocial são gerados a partir do cadastro e da folha, validados nos XSDs oficiais (leiaute S-1.3),
+assinados com o certificado A1 (arquivo .pfx ou o instalado no Windows) e transmitidos em lote. Nada é enviado sem
+certificado válido e configuração completa, e o padrão é o ambiente de produção restrita (testes oficiais).
+Requisitos e passo a passo de ativação: [docs/ESOCIAL.md](docs/ESOCIAL.md).
+
 ## Segurança
 
 - Senhas com bcrypt; bloqueio temporário após 5 tentativas inválidas; troca obrigatória de senha temporária.

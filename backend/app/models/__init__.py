@@ -57,3 +57,12 @@ from app.models.payroll import (  # noqa: F401
     TaxTableKind,
     WorkerKind,
 )
+from app.models.esocial import (  # noqa: F401
+    Certificate,
+    CertificateUse,
+    CertSource,
+    ESocialBatch,
+    ESocialConfig,
+    ESocialEvent,
+    ESocialStatus,
+)

@@ -132,14 +132,16 @@ def _extras(slip: Slip, inputs: dict, grupo: str) -> tuple[Decimal, Decimal, Dec
         v = r2(_num(p, "valor"))
         if v <= 0:
             continue
-        slip.add(f"1{i:02d}", p.get("descricao") or "Outros proventos", "P", v, grupo)
+        slip.add(f"7{i:02d}", p.get("descricao") or "Outros proventos", "P", v, grupo)
+        slip.items[-1]["incidencias"] = {"inss": bool(p.get("inss", True)), "irrf": bool(p.get("irrf", True)),
+                                         "fgts": bool(p.get("fgts", True))}
         b_inss += v if p.get("inss", True) else ZERO
         b_irrf += v if p.get("irrf", True) else ZERO
         b_fgts += v if p.get("fgts", True) else ZERO
     for i, p in enumerate(inputs.get("outros_descontos") or []):
         v = r2(_num(p, "valor"))
         if v > 0:
-            slip.add(f"5{i:02d}", p.get("descricao") or "Outros descontos", "D", v, grupo)
+            slip.add(f"8{i:02d}", p.get("descricao") or "Outros descontos", "D", v, grupo)
     return b_inss, b_irrf, b_fgts
 
 
