@@ -1,9 +1,9 @@
 ﻿# Uso do certificado A1 instalado no Windows (repositório Pessoal do usuário: Cert:\CurrentUser\My).
 # Chamado pelo servidor local do Contábil Inteligente. A chave privada nunca sai do repositório do Windows:
-# a assinatura (XMLDSig) e a conexão TLS com o eSocial são feitas pelo próprio .NET do Windows.
+# a assinatura (XMLDSig) e as conexões TLS (eSocial, NFS-e nacional) são feitas pelo próprio .NET do Windows.
 # Entrada e saída em arquivos JSON temporários (nada de senhas ou chaves em linha de comando ou logs).
 param(
-  [Parameter(Mandatory=$true)][ValidateSet('listar','assinar','enviar')][string]$Acao,
+  [Parameter(Mandatory=$true)][ValidateSet('listar','assinar','enviar','obter')][string]$Acao,
   [Parameter(Mandatory=$true)][string]$Entrada,
   [Parameter(Mandatory=$true)][string]$Saida
 )
@@ -72,6 +72,22 @@ try {
     $s = $req.GetRequestStream(); $s.Write($bytes, 0, $bytes.Length); $s.Close()
     try { $resp = $req.GetResponse() } catch [System.Net.WebException] {
       if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw "Falha de conexão com o eSocial: $($_.Exception.Message)" }
+    }
+    $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+    $corpo = $leitor.ReadToEnd(); $leitor.Close()
+    Gravar @{ ok = $true; status = [int]$resp.StatusCode; corpo = $corpo }
+  }
+  elseif ($Acao -eq 'obter') {
+    $c = Certificado $in.impressao
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $req = [System.Net.HttpWebRequest]::Create($in.url)
+    $req.Method = 'GET'
+    $req.Accept = 'application/json'
+    $req.Timeout = [int]$in.timeoutMs
+    $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
+    [void]$req.ClientCertificates.Add($c)
+    try { $resp = $req.GetResponse() } catch [System.Net.WebException] {
+      if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw "Falha de conexão com o servidor: $($_.Exception.Message)" }
     }
     $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
     $corpo = $leitor.ReadToEnd(); $leitor.Close()

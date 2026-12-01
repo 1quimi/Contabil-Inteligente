@@ -21,6 +21,7 @@ class Settings(BaseSettings):
     # eSocial: arquivo com as autoridades certificadoras (ICP-Brasil) que assinam os servidores do eSocial, quando o
     # sistema operacional não as reconhece. Vazio = usar as do sistema. Nunca desativar a verificação TLS.
     esocial_ca_bundle: str = ""
+    nfse_ca_bundle: str = ""  # cadeia ICP-Brasil para o Ambiente Nacional da NFS-e (opcional; usa a do eSocial se vazio)
     # Consulta automática dos lotes enviados (segundos; 0 desliga).
     esocial_poll_seconds: int = 120
     # Importação do eSocial: busca executada na própria requisição (só para testes) em vez de segundo plano.
