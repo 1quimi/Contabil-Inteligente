@@ -19,6 +19,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import webbrowser
@@ -42,6 +43,60 @@ NODE_MAJOR = "22"
 
 def say(msg: str) -> None:
     print(f"> {msg}", flush=True)
+
+
+# Flags do Windows para criar processos (valem 0 fora dele).
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+NEW_GROUP = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+
+
+def protect_console() -> None:
+    """Deixa a janela preta à prova de toques acidentais (só no Windows).
+
+    - Ctrl+C passa a ser ignorado por este processo e por todos os que ele abrir (a marca é herdada). Antes,
+      um Ctrl+C (por exemplo, ao tentar copiar um texto da janela) derrubava o banco no meio de uma consulta.
+    - O "modo de edição rápida" é desligado: clicar ou selecionar texto na janela congelava o sistema até
+      alguém apertar uma tecla.
+    Para desligar o sistema, basta fechar a janela.
+    """
+    if os.name != "nt":
+        return
+    import ctypes
+
+    k32 = ctypes.windll.kernel32
+    k32.SetConsoleCtrlHandler(None, True)
+    handle = k32.GetStdHandle(-10)  # entrada do console
+    mode = ctypes.c_uint32()
+    if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+        ENABLE_QUICK_EDIT_MODE, ENABLE_EXTENDED_FLAGS = 0x0040, 0x0080
+        k32.SetConsoleMode(handle, (mode.value & ~ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS)
+
+
+_console_handler = None  # referência mantida viva enquanto o processo existir
+
+
+def on_console_close(callback) -> None:
+    """Chama `callback` quando a janela é fechada ou o Windows desliga/encerra a sessão.
+
+    O Windows dá poucos segundos ao programa nessa hora; o callback precisa ser rápido.
+    """
+    global _console_handler
+    if os.name != "nt":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+    def handler(event: int) -> bool:
+        if event in (2, 5, 6):  # fechar a janela, sair da sessão, desligar o Windows
+            try:
+                callback()
+            except Exception:
+                pass
+        return True  # Ctrl+C / Ctrl+Break também são ignorados aqui
+
+    _console_handler = handler
+    ctypes.windll.kernel32.SetConsoleCtrlHandler(handler, True)
 
 
 def run(cmd: list, **kw) -> None:
@@ -164,6 +219,12 @@ def prestart_db() -> None:
         # Arquivo de uma execução que não foi desligada direito; o número do processo pode até ter sido
         # reaproveitado pelo Windows para outro programa. Sem um postgres vivo, o arquivo é lixo.
         pid_file.unlink()
+    # Sobras de uma execução interrompida (processos do banco sem o processo principal) seguram os arquivos
+    # e a memória do banco e impedem que ele ligue de novo.
+    killed = kill_orphan_postgres(POSTGRES_BIN_PATH)
+    if killed:
+        say(f"Encerrados {killed} processo(s) do banco que tinham ficado de uma execução interrompida.")
+        time.sleep(2)
     port = find_suitable_port("127.0.0.1")
     exe = POSTGRES_BIN_PATH / f"pg_ctl{ext}"
     # O log fica FORA da pasta de dados. Dentro dela (como o pgserver faz), quando a janela era fechada no meio
@@ -171,19 +232,61 @@ def prestart_db() -> None:
     # mesmo mantinha aberto e, no Windows, ficava preso em "sharing violation" para sempre.
     log = LOCAL / "postgres.log"
     (PGDATA / "log").unlink(missing_ok=True)
-    # Saída descartada (as mensagens ficam no log do banco): ler por "pipe" pode travar no Windows.
-    code = subprocess.call([str(exe), "-D", str(PGDATA), "-w", "-t", "180", "-o", '-h "127.0.0.1"', "-o", f"-p {port}",
-                            "-l", str(log), "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # A saída do pg_ctl vai para um arquivo (ler por "pipe" pode travar no Windows). O banco roda num console
+    # próprio e invisível (NO_WINDOW): Ctrl+C, cliques ou o fechamento desta janela não chegam mais direto a ele;
+    # quem o desliga com calma é este script (ver serve()).
+    ctl_log = LOCAL / "pg_ctl.log"
+    with open(ctl_log, "w", encoding="utf-8") as out:
+        code = subprocess.call([str(exe), "-D", str(PGDATA), "-w", "-t", "180", "-o", '-h "127.0.0.1"', "-o",
+                                f"-p {port}", "-l", str(log), "start"], stdout=out, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, creationflags=NO_WINDOW)
     if code != 0:
-        tail = log.read_text(errors="replace").splitlines()[-25:] if log.exists() else []
-        say("O banco de dados não conseguiu iniciar. Últimas mensagens do banco:")
+        tail = log.read_text(errors="replace").splitlines()[-15:] if log.exists() else []
+        ctl = ctl_log.read_text(errors="replace").strip() if ctl_log.exists() else ""
+        say("O banco de dados não conseguiu iniciar.")
+        if ctl:
+            print(ctl)
+        print(f"Últimas mensagens do banco ({log}):")
         print("\n".join(tail))
+        say("Tente abrir de novo. Se repetir, reinicie o computador e abra de novo.")
         raise SystemExit(1)
     for _ in range(60):  # o postmaster.pid pode demorar um instante para mostrar "ready"
         info = PostmasterInfo.read_from_pgdata(PGDATA)
         if info is not None and info.is_running() and info.status == "ready":
             return
         time.sleep(1)
+
+
+def kill_orphan_postgres(bin_dir) -> int:
+    """Encerra processos postgres deste programa (binários dentro do nosso venv) sem servidor ativo.
+
+    Só é chamada quando não há um banco ligado e saudável para a nossa pasta de dados; como os binários ficam
+    dentro de `.local/venv`, nenhum outro PostgreSQL do computador é afetado.
+    """
+    import psutil
+
+    bin_dir = Path(bin_dir).resolve()
+    killed = 0
+    for proc in psutil.process_iter(["name", "exe"]):
+        try:
+            name = (proc.info["name"] or "").lower()
+            exe = proc.info["exe"]
+            if name.startswith("postgres") and exe and Path(exe).resolve().parent == bin_dir:
+                proc.kill()
+                killed += 1
+        except (psutil.Error, OSError):
+            continue
+    return killed
+
+
+def stop_db_now() -> None:
+    """Desligamento rápido do banco (usado quando a janela está sendo fechada e há poucos segundos)."""
+    from pgserver._commands import POSTGRES_BIN_PATH
+
+    ext = ".exe" if os.name == "nt" else ""
+    subprocess.call([str(POSTGRES_BIN_PATH / f"pg_ctl{ext}"), "-D", str(PGDATA), "-m", "fast", "-w", "-t", "4",
+                     "stop"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                    creationflags=NO_WINDOW)
 
 
 # ---------- etapa 4: banco ----------
@@ -238,12 +341,38 @@ def serve() -> None:
     run([VENV_PY, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env)
 
     say("Iniciando a API e as telas...")
+    # Grupo de processos próprio: Ctrl+C na janela não derruba a API nem as telas (fechar a janela, sim).
     procs = [
         subprocess.Popen([str(VENV_PY), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
-                          "--port", str(API_PORT), "--log-level", "warning"], cwd=BACKEND, env=env),
+                          "--port", str(API_PORT), "--log-level", "warning"], cwd=BACKEND, env=env,
+                         creationflags=NEW_GROUP),
         subprocess.Popen([str(node_bin()[0]), str(FRONTEND / "node_modules" / "next" / "dist" / "bin" / "next"),
-                          "start", "-p", str(WEB_PORT), "-H", "127.0.0.1"], cwd=FRONTEND, env=node_env()),
+                          "start", "-p", str(WEB_PORT), "-H", "127.0.0.1"], cwd=FRONTEND, env=node_env(),
+                         creationflags=NEW_GROUP),
     ]
+    lock = threading.Lock()
+    done = threading.Event()
+
+    def shutdown(closing: bool) -> None:
+        with lock:
+            if done.is_set():
+                return
+            say("Desligando...")
+            for p in procs:
+                if p.poll() is None:
+                    p.terminate()
+            for p in procs:
+                try:
+                    p.wait(1 if closing else 10)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+            if closing:
+                stop_db_now()  # o Windows encerra este processo em poucos segundos
+            else:
+                srv.cleanup()
+            done.set()
+
+    on_console_close(lambda: shutdown(closing=True))
     try:
         if wait_http(f"{web_url}/api/health", 120):
             print()
@@ -258,16 +387,7 @@ def serve() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        say("Desligando...")
-        for p in procs:
-            if p.poll() is None:
-                p.terminate()
-        for p in procs:
-            try:
-                p.wait(10)
-            except subprocess.TimeoutExpired:
-                p.kill()
-        srv.cleanup()
+        shutdown(closing=False)
 
 
 def backup() -> None:
@@ -287,13 +407,14 @@ def backup() -> None:
 
 def main() -> None:
     LOCAL.mkdir(exist_ok=True)
+    protect_console()
     if Path(sys.executable).resolve() != VENV_PY.resolve():
         # Primeira etapa roda com o Python do sistema; o resto com o do venv.
         ensure_venv()
         if not (len(sys.argv) > 1 and sys.argv[1] == "backup"):
             ensure_node()
             ensure_frontend_build()
-        # Ctrl+C chega aos dois processos; quem desliga tudo com calma é o filho.
+        # Ctrl+C é ignorado (ver protect_console); quem desliga tudo com calma é o filho, ao fechar a janela.
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         sys.exit(subprocess.call([str(VENV_PY), __file__, *sys.argv[1:]]))
     if len(sys.argv) > 1 and sys.argv[1] == "backup":
@@ -307,3 +428,5 @@ if __name__ == "__main__":
         main()
     except subprocess.CalledProcessError as e:
         sys.exit(f"Falhou: {' '.join(map(str, e.cmd))}")
+    except KeyboardInterrupt:
+        sys.exit("Interrompido. Abra de novo pelo atalho; os dados não foram afetados.")
