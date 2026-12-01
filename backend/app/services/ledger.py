@@ -279,6 +279,8 @@ def reverse_entry(
     )):
         tx.status = TxStatus.PENDENTE
         tx.journal_entry_id = None
+    from app.services.finance import on_entry_reversed
+    on_entry_reversed(db, entry.id)
     audit(db, user, "lancamento.estornar", "journal_entry", entry.id, company_id=company_id,
           after={"estorno_id": rev.id, "estorno_numero": rev.number, "motivo": reason.strip()})
     db.flush()

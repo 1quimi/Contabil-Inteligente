@@ -14,6 +14,7 @@ from app.models import (
     AccountType,
     CostCenter,
     CostCenterKind,
+    DfcGroup,
     DreGroup,
     EntryOrigin,
     EntryStatus,
@@ -46,6 +47,7 @@ class AccountUpdate(BaseModel):
     name: str | None = None
     nature: Nature | None = None
     dre_group: DreGroup | None = None
+    dfc_group: DfcGroup | None = None
     referencial_code: str | None = None
     system_key: str | None = None
     is_active: bool | None = None
@@ -54,6 +56,7 @@ class AccountUpdate(BaseModel):
 def acc_out(a: Account) -> dict:
     return {"id": a.id, "parent_id": a.parent_id, "codigo": a.code, "nome": a.name, "tipo": a.type.value, "natureza": a.nature.value,
             "analitica": a.is_analytic, "nivel": a.level, "grupo_dre": a.dre_group.value if a.dre_group else None,
+            "grupo_dfc": a.dfc_group.value if a.dfc_group else None,
             "referencial": a.referencial_code, "funcao": a.system_key, "ativa": a.is_active}
 
 

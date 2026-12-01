@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.config import get_settings
-from app.routers import accounting, auth, banking, companies, reports, users
+from app.routers import accounting, auth, banking, companies, finance, reports, users
 from app.services.common import DomainError
 
 # Valores monetários trafegam como texto ("1234.56") para não perder precisão em float.
@@ -65,7 +65,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
     return JSONResponse(status_code=422, content={"detail": "; ".join(errs), "code": "validacao"})
 
 
-for r in (auth.router, users.router, companies.router, accounting.router, banking.router, reports.router):
+for r in (auth.router, users.router, companies.router, accounting.router, banking.router, finance.router, reports.router):
     app.include_router(r)
 
 

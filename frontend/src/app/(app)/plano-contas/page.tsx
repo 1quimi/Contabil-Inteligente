@@ -6,6 +6,7 @@ import { Alert, Badge, Button, Card, Field, Input, Loading, Modal, PageHeader, S
 import { api } from "@/lib/api";
 
 const TYPES: Record<string, string> = { ATIVO: "Ativo", PASSIVO: "Passivo", PATRIMONIO_LIQUIDO: "Patrimônio líquido", RECEITA: "Receita", DESPESA: "Custo/Despesa" };
+const DFC_GROUPS: Record<string, string> = { OPERACIONAL: "Operacional", INVESTIMENTO: "Investimento", FINANCIAMENTO: "Financiamento" };
 const DRE_GROUPS: Record<string, string> = {
   RECEITA_BRUTA: "Receita bruta", DEDUCOES: "Deduções da receita", CUSTOS: "Custos", DESPESAS_OPERACIONAIS: "Despesas operacionais",
   OUTRAS_RECEITAS: "Outras receitas operacionais", OUTRAS_DESPESAS: "Outras despesas operacionais", RECEITAS_FINANCEIRAS: "Receitas financeiras",
@@ -110,12 +111,12 @@ function NovaConta({ cid, contas, onClose, onSaved }: any) {
 }
 
 function EditarConta({ cid, conta, onClose, onSaved }: any) {
-  const [f, setF] = useState<any>({ name: conta.nome, referencial_code: conta.referencial || "", dre_group: conta.grupo_dre || "", system_key: conta.funcao || "", is_active: conta.ativa });
+  const [f, setF] = useState<any>({ name: conta.nome, referencial_code: conta.referencial || "", dre_group: conta.grupo_dre || "", dfc_group: conta.grupo_dfc || "", system_key: conta.funcao || "", is_active: conta.ativa });
   const [err, setErr] = useState<string | null>(null);
   async function save() {
     setErr(null);
     try {
-      await api(`/companies/${cid}/accounts/${conta.id}`, { method: "PATCH", body: { ...f, dre_group: f.dre_group || null, referencial_code: f.referencial_code || null } });
+      await api(`/companies/${cid}/accounts/${conta.id}`, { method: "PATCH", body: { ...f, dre_group: f.dre_group || null, dfc_group: f.dfc_group || null, referencial_code: f.referencial_code || null } });
       onSaved();
     } catch (e: any) { setErr(e.message); }
   }
@@ -128,6 +129,7 @@ function EditarConta({ cid, conta, onClose, onSaved }: any) {
         {["RECEITA", "DESPESA"].includes(conta.tipo) && (
           <Field label="Grupo da DRE"><Select value={f.dre_group} onChange={(e) => setF({ ...f, dre_group: e.target.value })}><option value="">—</option>{Object.entries(DRE_GROUPS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
         )}
+        <Field label="Atividade na DFC" hint="Em branco: herda da conta superior (padrão: operacional)."><Select value={f.dfc_group} onChange={(e) => setF({ ...f, dfc_group: e.target.value })}><option value="">—</option>{Object.entries(DFC_GROUPS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
         <Field label="Função no sistema" hint="Identificador usado pela classificação automática e pelo encerramento (ex.: despesa_energia). Deixe em branco se não se aplica.">
           <Input value={f.system_key} onChange={(e) => setF({ ...f, system_key: e.target.value })} />
         </Field>

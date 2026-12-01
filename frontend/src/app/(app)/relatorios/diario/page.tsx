@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PeriodFilter, PrintButton, ReportTitle } from "@/components/report-bits";
+import { PeriodFilter, ExportButtons, PrintButton, ReportTitle } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Card, Empty, Loading, PageHeader } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -18,7 +18,7 @@ function Diario({ cid }: { cid: number }) {
   const { data, error, loading } = useData<any[]>(() => api(`/companies/${cid}/reports/journal`, { query: p }), [cid, p]);
   return (
     <div>
-      <PageHeader title="Livro Diário" actions={<PrintButton />} />
+      <PageHeader title="Livro Diário" actions={<><ExportButtons cid={cid} name="journal" query={p} /><PrintButton /></>} />
       <Card className="mb-4 print:hidden"><PeriodFilter start={p.start} end={p.end} onChange={(start, end) => setP({ start, end })} /></Card>
       {error && <Alert>{error}</Alert>}
       {loading ? <Loading /> : !data?.length ? <Empty>Nenhum lançamento no período.</Empty> : (

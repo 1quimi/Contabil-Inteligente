@@ -1,6 +1,6 @@
 # Roteiro de desenvolvimento
 
-## Fase 1: fundação (esta entrega)
+## Fase 1: fundação (entregue)
 - Login, sessões, perfis e permissões por empresa, trilha de auditoria
 - Escritório com múltiplas empresas; cadastro completo de pessoa jurídica
 - Plano de contas configurável (modelo padrão editável, sintéticas/analíticas, grupo da DRE, código referencial RFB),
@@ -14,11 +14,16 @@
 - Balancete, Balanço Patrimonial (com validação e comparativo), DRE (com comparativo), Livro Diário e Livro Razão
 - Painel com indicadores e gráficos a partir da escrituração
 
-## Fase 2: financeiro, demonstrações e exportações
-- Contas a pagar/receber, clientes, fornecedores, recorrências, baixas, juros/multas, inadimplência, fluxo de caixa
-- Integração financeiro → contabilidade e conciliação com títulos
-- DFC, DMPL, DLPA, notas explicativas
-- Exportação PDF, Excel, CSV e arquivos contábeis padronizados (SPED ECD)
+## Fase 2: financeiro, demonstrações e exportações (entregue)
+- Clientes e fornecedores; contas a pagar/receber com parcelamento, recorrência mensal e contabilização por competência
+- Baixas parciais ou totais com juros, multa e desconto (sugeridos pelas condições do título), pelo caixa, por conta bancária
+  ou diretamente a partir da movimentação do extrato (conciliada automaticamente); estorno de baixas e cancelamento de títulos
+- Transferências entre contas próprias; fluxo de caixa realizado e projetado; inadimplência por faixa de atraso
+- DFC (método direto, atividade configurável por conta), DMPL, DLPA e notas explicativas redigidas pelo contador
+- Exportação PDF, Excel e CSV de todos os relatórios
+- Instalação local com Docker Compose (um comando), scripts de início, parada e backup
+
+Pendente para fase posterior: arquivos contábeis padronizados (SPED ECD), que exigem validação no PVA da Receita.
 
 ## Fase 3: folha de pagamento
 - Funcionários, dependentes, histórico salarial/contratual, admissões, férias, 13º, rescisões, pró-labore
