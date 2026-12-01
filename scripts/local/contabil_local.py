@@ -1,0 +1,255 @@
+"""Inicia o Contábil Inteligente no Windows sem Docker.
+
+Só precisa do Python 3.12+ instalado. Na primeira vez, este script prepara tudo dentro da
+pasta `.local` do projeto (nada é instalado no sistema):
+  - ambiente Python da API (`.local/venv`), com um PostgreSQL embutido (pacote pgserver);
+  - Node.js portátil (`.local/node`), baixado de nodejs.org e conferido pelo SHA-256;
+  - build das telas (Next.js).
+Depois sobe banco, API e telas, e abre o navegador. Fechar esta janela desliga o sistema.
+
+Uso:  python scripts/local/contabil_local.py            (iniciar)
+      python scripts/local/contabil_local.py backup     (cópia do banco + chave em backups/)
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+import urllib.request
+import webbrowser
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+LOCAL = ROOT / ".local"
+VENV = LOCAL / "venv"
+VENV_PY = VENV / "Scripts" / "python.exe" if os.name == "nt" else VENV / "bin" / "python"
+NODE_DIR = LOCAL / "node"
+PGDATA = LOCAL / "pgdata"
+KEY_FILE = LOCAL / "chave-criptografia.key"
+BACKEND = ROOT / "backend"
+FRONTEND = ROOT / "frontend"
+API_PORT = int(os.environ.get("CI_API_PORT", "8765"))
+WEB_PORT = int(os.environ.get("PORTA", "3000"))
+DB_NAME = "contabil"
+NODE_MAJOR = "22"
+
+
+def say(msg: str) -> None:
+    print(f"> {msg}", flush=True)
+
+
+def run(cmd: list, **kw) -> None:
+    subprocess.run([str(c) for c in cmd], check=True, **kw)
+
+
+def file_hash(paths: list[Path]) -> str:
+    h = hashlib.sha256()
+    for p in sorted(paths):
+        h.update(str(p.relative_to(ROOT)).encode())
+        h.update(p.read_bytes())
+    return h.hexdigest()
+
+
+# ---------- etapa 1: ambiente Python ----------
+def ensure_venv() -> None:
+    req = BACKEND / "requirements.txt"
+    stamp = LOCAL / "venv.stamp"
+    want = file_hash([req]) + "+pgserver"
+    if VENV_PY.exists() and stamp.exists() and stamp.read_text() == want:
+        return
+    say("Preparando o ambiente Python (só na primeira vez, alguns minutos)...")
+    if not VENV_PY.exists():
+        run([sys.executable, "-m", "venv", VENV])
+    run([VENV_PY, "-m", "pip", "install", "-q", "--upgrade", "pip"])
+    run([VENV_PY, "-m", "pip", "install", "-q", "-r", req, "pgserver==0.1.4"])
+    stamp.write_text(want)
+
+
+# ---------- etapa 2: Node.js portátil ----------
+def node_bin() -> tuple[Path, Path]:
+    return NODE_DIR / "node.exe", NODE_DIR / "npm.cmd"
+
+
+def ensure_node() -> None:
+    node, _ = node_bin()
+    if node.exists():
+        return
+    if os.name != "nt":
+        sys.exit("Fora do Windows, instale o Node.js 20+ e use a instalação manual do README.")
+    say(f"Baixando o Node.js {NODE_MAJOR} portátil de nodejs.org...")
+    with urllib.request.urlopen("https://nodejs.org/dist/index.json", timeout=60) as r:
+        releases = json.load(r)
+    rel = next(x for x in releases if x["version"].startswith(f"v{NODE_MAJOR}.") and "win-x64-zip" in x["files"])
+    ver = rel["version"]
+    name = f"node-{ver}-win-x64"
+    base = f"https://nodejs.org/dist/{ver}/"
+    with urllib.request.urlopen(base + "SHASUMS256.txt", timeout=60) as r:
+        sums = r.read().decode()
+    expected = next(line.split()[0] for line in sums.splitlines() if line.endswith(f" {name}.zip"))
+    LOCAL.mkdir(exist_ok=True)
+    zpath = LOCAL / f"{name}.zip"
+    urllib.request.urlretrieve(base + f"{name}.zip", zpath)
+    if hashlib.sha256(zpath.read_bytes()).hexdigest() != expected:
+        zpath.unlink()
+        sys.exit("O download do Node.js não confere (SHA-256). Tente de novo.")
+    tmp = LOCAL / "node-tmp"
+    shutil.rmtree(tmp, ignore_errors=True)
+    with zipfile.ZipFile(zpath) as z:
+        z.extractall(tmp)
+    shutil.rmtree(NODE_DIR, ignore_errors=True)
+    (tmp / name).rename(NODE_DIR)
+    shutil.rmtree(tmp, ignore_errors=True)
+    zpath.unlink()
+
+
+def node_env() -> dict:
+    env = os.environ.copy()
+    env["PATH"] = str(NODE_DIR) + os.pathsep + env.get("PATH", "")
+    env["NEXT_TELEMETRY_DISABLED"] = "1"
+    env["API_URL"] = f"http://127.0.0.1:{API_PORT}"
+    return env
+
+
+# ---------- etapa 3: build das telas ----------
+def ensure_frontend_build() -> None:
+    sources = [p for p in FRONTEND.rglob("*") if p.is_file()
+               and "node_modules" not in p.parts and ".next" not in p.parts]
+    stamp = LOCAL / "frontend.stamp"
+    want = file_hash(sources) + f"|api={API_PORT}"
+    if (FRONTEND / ".next" / "BUILD_ID").exists() and stamp.exists() and stamp.read_text() == want:
+        return
+    _, npm = node_bin()
+    env = node_env()
+    say("Instalando as dependências das telas (só na primeira vez ou após atualizar)...")
+    run([npm, "ci", "--no-audit", "--no-fund", "--loglevel=error"], cwd=FRONTEND, env=env)
+    say("Montando as telas (build)...")
+    run([npm, "run", "build"], cwd=FRONTEND, env=env)
+    stamp.write_text(want)
+
+
+# ---------- etapa 4: banco ----------
+def start_db():
+    import pgserver  # instalado no venv; este script roda com o Python do venv a partir daqui
+
+    say("Iniciando o banco de dados...")
+    srv = pgserver.get_server(PGDATA, cleanup_mode="stop")
+    exists = srv.psql(f"SELECT 1 FROM pg_database WHERE datname = '{DB_NAME}';")
+    if "(1 row)" not in exists:
+        srv.psql(f"CREATE DATABASE {DB_NAME};")
+    uri = srv.get_uri(DB_NAME).replace("postgresql://", "postgresql+psycopg://", 1)
+    return srv, uri
+
+
+def encryption_key() -> str:
+    if os.environ.get("CI_ENCRYPTION_KEY"):
+        return os.environ["CI_ENCRYPTION_KEY"]
+    if not KEY_FILE.exists() or not KEY_FILE.read_text().strip():
+        from cryptography.fernet import Fernet
+
+        say(f"Gerando a chave de criptografia em {KEY_FILE} (faça backup dela junto com o banco).")
+        KEY_FILE.write_text(Fernet.generate_key().decode())
+    return KEY_FILE.read_text().strip()
+
+
+def wait_http(url: str, seconds: int) -> bool:
+    end = time.time() + seconds
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(url, timeout=3):
+                return True
+        except Exception:
+            time.sleep(1)
+    return False
+
+
+def serve() -> None:
+    web_url = f"http://localhost:{WEB_PORT}"
+    if wait_http(f"{web_url}/api/health", 1):
+        say(f"O sistema já está aberto em outra janela: {web_url}")
+        webbrowser.open(web_url)
+        return
+
+    srv, db_uri = start_db()
+    env = os.environ.copy()
+    env.update(CI_DATABASE_URL=db_uri, CI_ENCRYPTION_KEY=encryption_key(), CI_COOKIE_SECURE="false",
+               CI_CORS_ORIGINS=json.dumps([web_url]), PYTHONUTF8="1")
+
+    say("Atualizando a estrutura do banco...")
+    run([VENV_PY, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env)
+
+    say("Iniciando a API e as telas...")
+    procs = [
+        subprocess.Popen([str(VENV_PY), "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1",
+                          "--port", str(API_PORT), "--log-level", "warning"], cwd=BACKEND, env=env),
+        subprocess.Popen([str(node_bin()[0]), str(FRONTEND / "node_modules" / "next" / "dist" / "bin" / "next"),
+                          "start", "-p", str(WEB_PORT), "-H", "127.0.0.1"], cwd=FRONTEND, env=node_env()),
+    ]
+    try:
+        if wait_http(f"{web_url}/api/health", 120):
+            print()
+            say(f"Pronto! Abrindo {web_url}")
+            say("Deixe esta janela aberta enquanto usa o sistema. Para desligar, feche a janela.")
+            webbrowser.open(web_url)
+        else:
+            say("O sistema não respondeu a tempo. Veja as mensagens acima.")
+        while all(p.poll() is None for p in procs):
+            time.sleep(1)
+        say("Um dos serviços parou. Veja as mensagens acima.")
+    except KeyboardInterrupt:
+        pass
+    finally:
+        say("Desligando...")
+        for p in procs:
+            if p.poll() is None:
+                p.terminate()
+        for p in procs:
+            try:
+                p.wait(10)
+            except subprocess.TimeoutExpired:
+                p.kill()
+        srv.cleanup()
+
+
+def backup() -> None:
+    import pgserver
+    from pgserver._commands import POSTGRES_BIN_PATH
+
+    srv = pgserver.get_server(PGDATA, cleanup_mode=None)
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    out = ROOT / "backups"
+    out.mkdir(exist_ok=True)
+    run([Path(POSTGRES_BIN_PATH) / "pg_dump.exe" if os.name == "nt" else Path(POSTGRES_BIN_PATH) / "pg_dump",
+         "-Fc", "-f", out / f"contabil-{stamp}.dump", "-d", srv.get_uri(DB_NAME)])
+    if KEY_FILE.exists():
+        shutil.copy2(KEY_FILE, out / f"chave-criptografia-{stamp}.key")
+    say(f"Backup salvo em {out} (banco + chave; guarde os dois juntos).")
+
+
+def main() -> None:
+    LOCAL.mkdir(exist_ok=True)
+    if Path(sys.executable).resolve() != VENV_PY.resolve():
+        # Primeira etapa roda com o Python do sistema; o resto com o do venv.
+        ensure_venv()
+        if not (len(sys.argv) > 1 and sys.argv[1] == "backup"):
+            ensure_node()
+            ensure_frontend_build()
+        # Ctrl+C chega aos dois processos; quem desliga tudo com calma é o filho.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        sys.exit(subprocess.call([str(VENV_PY), __file__, *sys.argv[1:]]))
+    if len(sys.argv) > 1 and sys.argv[1] == "backup":
+        backup()
+    else:
+        serve()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except subprocess.CalledProcessError as e:
+        sys.exit(f"Falhou: {' '.join(map(str, e.cmd))}")

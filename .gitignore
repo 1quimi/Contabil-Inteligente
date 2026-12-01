@@ -12,3 +12,4 @@ out/
 .pytest_cache/
 *.tsbuildinfo
 backups/
+.local/

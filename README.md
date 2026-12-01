@@ -64,6 +64,20 @@ coloque um proxy com HTTPS na frente e defina `CI_COOKIE_SECURE=true`.
 **Configurações opcionais** (arquivo `.env` na pasta do projeto): `PORTA` (padrão 3000), `DB_PASSWORD`
 (senha do banco, usada só dentro do Docker) e `CI_ENCRYPTION_KEY` (chave própria em vez da gerada).
 
+## Windows sem Docker (só com Python)
+
+Requisito: [Python 3.12+](https://www.python.org/downloads/). Não precisa instalar Node.js nem PostgreSQL.
+
+1. Dê dois cliques em `Abrir Contabil.bat` (na pasta do projeto). Para ter um atalho na Área de Trabalho, rode uma
+   vez `scripts\local\criar-atalho.bat`.
+2. Na primeira vez o script prepara tudo dentro da pasta `.local` (alguns minutos): ambiente Python da API com um
+   PostgreSQL embutido (pacote `pgserver`), Node.js portátil baixado de nodejs.org (conferido pelo SHA-256) e o build das
+   telas. Nas próximas vezes abre em segundos.
+3. O navegador abre em http://localhost:3000. Deixe a janela preta aberta enquanto usa; fechar a janela desliga o sistema.
+
+Os dados ficam em `.local\pgdata` (banco) e `.local\chave-criptografia.key` (chave de criptografia). Apagar a pasta
+`.local` **apaga tudo**. Backup: `scripts\local\backup.bat` grava banco e chave na pasta `backups\`.
+
 ## Instalação manual (desenvolvimento, sem Docker)
 
 Requisitos: Python 3.12+, Node.js 20+ e PostgreSQL 14+.
