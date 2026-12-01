@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PeriodFilter, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { PeriodFilter, ExportButtons, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Card, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -17,7 +17,7 @@ function Balancete({ cid }: { cid: number }) {
   const { data, error, loading } = useData<any>(() => api(`/companies/${cid}/reports/trial-balance`, { query: p }), [cid, p]);
   return (
     <div>
-      <PageHeader title="Balancete de verificação" actions={<PrintButton />} />
+      <PageHeader title="Balancete de verificação" actions={<><ExportButtons cid={cid} name="trial-balance" query={p} /><PrintButton /></>} />
       <Card className="mb-4 print:hidden">
         <div className="flex flex-wrap items-end gap-4">
           <PeriodFilter start={p.start} end={p.end} onChange={(start, end) => setP({ ...p, start, end })} />

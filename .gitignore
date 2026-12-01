@@ -11,3 +11,4 @@ out/
 *.p12
 .pytest_cache/
 *.tsbuildinfo
+backups/

@@ -1,9 +1,12 @@
 # Contábil Inteligente
 
 Plataforma web de contabilidade para escritórios contábeis e empresas brasileiras: escrituração em partidas dobradas,
-importação de extratos OFX, classificação automática com aprendizado, conciliação bancária e demonstrações contábeis.
+importação de extratos OFX, classificação automática com aprendizado, conciliação bancária, gestão financeira
+(contas a pagar e a receber, fluxo de caixa) e demonstrações contábeis com exportação em PDF, Excel e CSV.
 
-O desenvolvimento é feito em fases (veja [docs/ROADMAP.md](docs/ROADMAP.md)). Esta versão entrega a **Fase 1 (fundação)**.
+**Tudo roda no seu computador**: banco de dados, API e telas. Nenhum serviço em nuvem é necessário.
+
+O desenvolvimento é feito em fases (veja [docs/ROADMAP.md](docs/ROADMAP.md)). Esta versão entrega as **Fases 1 (fundação) e 2 (financeiro e demonstrações)**.
 
 ## Arquitetura
 
@@ -16,7 +19,54 @@ O desenvolvimento é feito em fases (veja [docs/ROADMAP.md](docs/ROADMAP.md)). E
 O navegador fala apenas com o Next.js; as chamadas `/api/*` são repassadas ao backend. A sessão é um cookie
 `httpOnly` + `SameSite=Strict` com token opaco guardado (em hash) no banco, o que permite encerrar sessões.
 
-## Como rodar localmente
+## Instalação no seu computador (recomendado: Docker)
+
+Requisitos: [Docker Desktop](https://www.docker.com/products/docker-desktop/) no Windows ou macOS, ou Docker Engine
+com o plugin Compose no Linux. Não é preciso instalar Python, Node.js nem PostgreSQL.
+
+1. Baixe o projeto (`git clone https://github.com/1quimi/Contabil-Inteligente.git` ou "Download ZIP" no GitHub).
+2. Com o Docker aberto, inicie o sistema:
+   - **Windows:** dê dois cliques em `scripts\iniciar.bat`
+   - **Linux/macOS:** `./scripts/iniciar.sh`
+   - ou, em qualquer sistema: `docker compose up -d --build`
+3. Abra http://localhost:3000. No primeiro acesso o sistema pede o cadastro do escritório e do administrador geral.
+
+A primeira inicialização demora alguns minutos (o Docker baixa e monta as imagens); as seguintes levam segundos.
+
+| Ação | Windows | Linux/macOS |
+|---|---|---|
+| Iniciar | `scripts\iniciar.bat` | `./scripts/iniciar.sh` |
+| Parar | `scripts\parar.bat` | `./scripts/parar.sh` |
+| Backup | `scripts\backup.bat` | `./scripts/backup.sh` |
+| Ver registros | `docker compose logs -f` | `docker compose logs -f` |
+| Atualizar após `git pull` | `scripts\iniciar.bat` | `./scripts/iniciar.sh` |
+
+**Onde ficam os dados.** Em dois volumes do Docker: `db-data` (banco PostgreSQL) e `api-data` (chave de criptografia,
+gerada automaticamente no primeiro início). Parar ou atualizar o sistema não apaga dados. `docker compose down -v`
+**apaga tudo**.
+
+**Backup.** O script de backup grava na pasta `backups/` o banco (`.dump`) e a chave de criptografia (`.key`).
+Guarde os dois juntos, fora do computador: sem a chave, CPFs e certificados criptografados ficam ilegíveis.
+Para restaurar em uma instalação nova:
+
+```bash
+docker compose up -d db
+docker compose exec -T db pg_restore -U contabil -d contabil --clean --if-exists < backups/contabil-AAAAMMDD-HHMMSS.dump
+# informe a chave antiga antes de subir a API (arquivo .env na pasta do projeto):
+echo "CI_ENCRYPTION_KEY=$(cat backups/chave-criptografia-AAAAMMDD-HHMMSS.key)" >> .env
+docker compose up -d
+```
+
+**Acesso pela rede do escritório.** Por padrão o sistema só aceita conexões do próprio computador. Para liberar para
+outras máquinas da rede, em `docker-compose.yml` troque `"127.0.0.1:${PORTA:-3000}:3000"` por `"3000:3000"`. Nesse caso,
+coloque um proxy com HTTPS na frente e defina `CI_COOKIE_SECURE=true`.
+
+**Configurações opcionais** (arquivo `.env` na pasta do projeto): `PORTA` (padrão 3000), `DB_PASSWORD`
+(senha do banco, usada só dentro do Docker) e `CI_ENCRYPTION_KEY` (chave própria em vez da gerada).
+
+## Instalação manual (desenvolvimento, sem Docker)
+
+Requisitos: Python 3.12+, Node.js 20+ e PostgreSQL 14+.
 
 ```bash
 # 1. Banco
@@ -25,7 +75,7 @@ createdb -O contabil contabil
 
 # 2. Backend
 cd backend
-python -m venv .venv && . .venv/bin/activate
+python -m venv .venv && . .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env           # preencha CI_DATABASE_URL e CI_ENCRYPTION_KEY
 alembic upgrade head
@@ -37,8 +87,7 @@ npm ci
 npm run build && npm start     # ou: npm run dev
 ```
 
-Abra http://localhost:3000. No primeiro acesso o sistema pede o cadastro do escritório e do administrador geral.
-Se o backend não estiver em `localhost:8000`, defina `API_URL` ao iniciar o frontend.
+Abra http://localhost:3000. Se o backend não estiver em `localhost:8000`, defina `API_URL` antes do build do frontend.
 
 ## Testes
 
@@ -50,7 +99,9 @@ cd backend && pytest
 Os testes recriam o esquema do banco `contabil_test` (ou o informado em `CI_TEST_DATABASE_URL`) e cobrem:
 partidas dobradas, bloqueio de períodos, estorno, rateio, apuração do resultado, imutabilidade no próprio banco,
 leitura OFX (SGML e XML, formatos numéricos brasileiros), duplicidades, classificação e aprendizado,
-conciliação, balancete, balanço, DRE, Diário, Razão, autenticação, bloqueio por tentativas, permissões por empresa
+conciliação, balancete, balanço, DRE, Diário, Razão, títulos a pagar/receber (parcelas, recorrência, competência,
+baixas com juros/multa/desconto, baixa pelo extrato, estornos), transferências, fluxo de caixa, inadimplência,
+DFC, DMPL, DLPA, notas explicativas, exportação PDF/Excel/CSV, autenticação, bloqueio por tentativas, permissões por empresa
 e isolamento entre escritórios.
 
 ## Regras de integridade contábil
@@ -73,4 +124,4 @@ Garantidas no PostgreSQL (não só na aplicação):
 - Auditoria de login, alterações cadastrais, lançamentos, estornos, períodos, importações, regras e conciliações.
 
 Ainda não incluído nesta fase (planejado): autenticação multifator, recuperação de senha por e-mail (exige SMTP),
-backups automáticos e monitoramento de atividade suspeita. Hoje a redefinição de senha é feita pelo administrador.
+backups automáticos agendados (hoje há o script de backup manual) e monitoramento de atividade suspeita. Hoje a redefinição de senha é feita pelo administrador.

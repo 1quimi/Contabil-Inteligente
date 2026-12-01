@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PrintButton, ReportTitle } from "@/components/report-bits";
+import { ExportButtons, PrintButton, ReportTitle } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Card, Field, Input, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -36,7 +36,7 @@ function Balanco({ cid }: { cid: number }) {
 
   return (
     <div>
-      <PageHeader title="Balanço patrimonial" actions={<PrintButton />} />
+      <PageHeader title="Balanço patrimonial" actions={<><ExportButtons cid={cid} name="balance-sheet" query={p} /><PrintButton /></>} />
       <Card className="mb-4 print:hidden">
         <div className="grid gap-2 sm:grid-cols-3">
           <Field label="Data do balanço"><Input type="date" value={p.at} onChange={(e) => setP({ ...p, at: e.target.value })} /></Field>

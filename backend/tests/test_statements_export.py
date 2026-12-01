@@ -106,3 +106,19 @@ def test_exports_in_all_formats(admin, company):
     assert admin.get(f"{base}/income-statement?{q}&format=docx").status_code == 422
     assert admin.get(f"{base}/inexistente?{q}&format=pdf").status_code == 404
     assert admin.get(f"{base}/trial-balance?format=pdf").status_code == 422
+
+
+def test_reversed_entries_within_period_are_not_cash_flows(admin, company):
+    k = accounts_by_key(admin, company)
+    post_entry(admin, company, "2025-01-02", "Capital", [
+        {"account_id": k["caixa"]["id"], "debit": "1000"}, {"account_id": k["capital_social"]["id"], "credit": "1000"}])
+    e = post_entry(admin, company, "2025-01-05", "Energia lançada em duplicidade", [
+        {"account_id": k["despesa_energia"]["id"], "debit": "200"}, {"account_id": k["caixa"]["id"], "credit": "200"}])
+    r = admin.post(f"/api/companies/{company}/entries/{e['id']}/reverse", json={"reason": "Duplicidade de lançamento"})
+    assert r.status_code in (200, 201), r.text
+    d = admin.get(f"/api/companies/{company}/reports/cash-flow-statement?start=2025-01-01&end=2025-12-31").json()
+    assert d["confere"] is True
+    op = next(a for a in d["atividades"] if a["atividade"] == "OPERACIONAL")
+    assert op["linhas"] == []
+    cf = admin.get(f"/api/companies/{company}/cash-flow?start=2025-01-01&end=2025-01-31").json()
+    assert D(cf["meses"][0]["saidas"]) == 0 and D(cf["meses"][0]["entradas"]) == D("1000.00")

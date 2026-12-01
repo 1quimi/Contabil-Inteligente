@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PeriodFilter, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { PeriodFilter, ExportButtons, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Card, Empty, Field, Loading, PageHeader, Select, Table, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -19,7 +19,7 @@ function Razao({ cid }: { cid: number }) {
   const { data, error, loading } = useData<any>(() => (acc ? api(`/companies/${cid}/reports/ledger/${acc}`, { query: p }) : null), [cid, acc, p]);
   return (
     <div>
-      <PageHeader title="Livro Razão" actions={<PrintButton />} />
+      <PageHeader title="Livro Razão" actions={<><ExportButtons cid={cid} name="ledger" query={{ ...p, account_id: acc }} disabled={!acc} /><PrintButton /></>} />
       <Card className="mb-4 print:hidden">
         <div className="flex flex-wrap items-end gap-4">
           <Field label="Conta" className="min-w-72 flex-1">

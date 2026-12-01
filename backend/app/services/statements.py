@@ -4,7 +4,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.models import Account, AccountType, DfcGroup, EntryOrigin, JournalEntry, JournalLine
 from app.services.common import DomainError, money
@@ -40,6 +40,16 @@ def _category(acc: Account, by_id: dict) -> Account:
     return cur
 
 
+def netted_reversals(db: Session, company_id: int, start: date, end: date) -> set[int]:
+    """Lançamentos estornados dentro do próprio período, com seus estornos: somam zero e não representam fluxo."""
+    Rev = aliased(JournalEntry)
+    rows = db.execute(
+        select(JournalEntry.id, Rev.id).join(Rev, Rev.id == JournalEntry.reversed_by_id)
+        .where(JournalEntry.company_id == company_id, JournalEntry.date.between(start, end), Rev.date.between(start, end))
+    ).all()
+    return {i for pair in rows for i in pair}
+
+
 def _entries_with_lines(db, company_id, start, end, account_filter):
     rows = db.execute(
         select(JournalEntry, JournalLine)
@@ -48,8 +58,11 @@ def _entries_with_lines(db, company_id, start, end, account_filter):
                JournalEntry.id.in_(select(JournalLine.entry_id).where(account_filter)))
         .order_by(JournalEntry.date, JournalEntry.number, JournalLine.id)
     ).all()
+    skip = netted_reversals(db, company_id, start, end)
     out: OrderedDict[int, tuple[JournalEntry, list[JournalLine]]] = OrderedDict()
     for e, l in rows:
+        if e.id in skip:
+            continue
         out.setdefault(e.id, (e, []))[1].append(l)
     return out.values()
 

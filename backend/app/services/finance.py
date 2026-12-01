@@ -354,8 +354,12 @@ def cash_flow(db: Session, company_id: int, start: date, end: date, today: date 
         .where(JournalLine.company_id == company_id, JournalEntry.date.between(start, end))
         .where(JournalEntry.id.in_(select(JournalLine.entry_id).where(JournalLine.account_id.in_(ids))))
     ).all()
+    from app.services.statements import netted_reversals
+    skip = netted_reversals(db, company_id, start, end)
     per_entry: dict[int, dict] = {}
     for eid, d, aid, deb, cred in rows:
+        if eid in skip:
+            continue
         e = per_entry.setdefault(eid, {"date": d, "cash": ZERO})
         if aid in ids:
             e["cash"] += deb - cred

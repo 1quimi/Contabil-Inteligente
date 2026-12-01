@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { ExportButtons, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Card, Field, Input, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -20,7 +20,7 @@ function Dre({ cid }: { cid: number }) {
   const cmp = !!(p.compare_start && p.compare_end);
   return (
     <div>
-      <PageHeader title="Demonstração do Resultado do Exercício" actions={<PrintButton />} />
+      <PageHeader title="Demonstração do Resultado do Exercício" actions={<><ExportButtons cid={cid} name="income-statement" query={p} /><PrintButton /></>} />
       <Card className="mb-4 print:hidden">
         <div className="grid gap-2 sm:grid-cols-4">
           <Field label="De"><Input type="date" value={p.start} onChange={(e) => setP({ ...p, start: e.target.value })} /></Field>
