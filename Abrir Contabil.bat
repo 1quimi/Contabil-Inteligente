@@ -13,6 +13,6 @@ if %errorlevel%==0 (
 )
 if errorlevel 1 (
   echo.
-  echo Algo deu errado. Verifique se o Python 3.12 ou mais novo esta instalado: https://www.python.org/downloads/
+  echo Algo deu errado. Veja as mensagens acima. Se o Python nao estiver instalado: https://www.python.org/downloads/
   pause
 )
