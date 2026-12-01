@@ -52,7 +52,8 @@ TIPOS = {
     "evtDeslig": "S-2299", "evtTSVInicio": "S-2300", "evtTSVTermino": "S-2399", "evtExclusao": "S-3000",
     "evtCAT": "S-2210", "evtMonit": "S-2220", "evtExpRisco": "S-2240", "evtCdBenPrRP": "S-2400",
 }
-IMPORTAVEIS = {"S-1000", "S-1005", "S-1010", "S-1020", "S-2200", "S-2206", "S-2230", "S-2299", "S-1200", "S-1210", "S-1299"}
+IMPORTAVEIS = {"S-1000", "S-1005", "S-1010", "S-1020", "S-2200", "S-2206", "S-2230", "S-2299", "S-2300", "S-2399", "S-1200",
+               "S-1210", "S-1299"}
 
 
 def action(op: str) -> str:
@@ -291,13 +292,26 @@ def read_event(xml: str) -> dict:
                  motivo=txt(ev, "codMotAfast"), fim=d(txt(ev, "dtTermAfast")), observacao=txt(ev, "observacao"))
     elif tipo == "S-2299":
         r.update(cpf=txt(ev, "cpfTrab"), matricula=txt(ev, "matricula"), motivo=txt(ev, "mtvDeslig"), data=d(txt(ev, "dtDeslig")))
+    elif tipo == "S-2300":
+        cf = _ln(ev, "cargoFuncao")
+        rm = _ln(ev, "remuneracao")
+        r.update(cpf=txt(ev, "cpfTrab"), nome=txt(ev, "nmTrab"), sexo=txt(ev, "sexo"), raca_cor=txt(ev, "racaCor"),
+                 est_civ=txt(ev, "estCiv"), grau_instr=txt(ev, "grauInstr"), nascimento=d(txt(ev, "dtNascto")),
+                 matricula=txt(ev, "matricula"), cod_categ=txt(ev, "codCateg"), inicio=d(txt(ev, "dtInicio")),
+                 cargo=(txt(cf, "nmCargo") or txt(cf, "nmFuncao")) if cf is not None else None,
+                 cbo=(txt(cf, "CBOCargo") or txt(cf, "CBOFuncao")) if cf is not None else None,
+                 salario=dec(txt(rm, "vrSalFx")) if rm is not None else None,
+                 und_salario=txt(rm, "undSalFixo") if rm is not None else None,
+                 email=txt(ev, "emailPrinc"), telefone=txt(ev, "fonePrinc"))
+    elif tipo == "S-2399":
+        r.update(cpf=txt(ev, "cpfTrab"), matricula=txt(ev, "matricula"), cod_categ=txt(ev, "codCateg"), data=d(txt(ev, "dtTerm")))
     elif tipo == "S-1200":
         devs = []
         for dm in all_ln(ev, "dmDev"):
             itens = [{"codigo": txt(i, "codRubr"), "tabela": txt(i, "ideTabRubr"), "qtd": txt(i, "qtdRubr"),
                       "valor": txt(i, "vrRubr")} for i in all_ln(dm, "itensRemun")]
             devs.append({"id": txt(dm, "ideDmDev"), "categoria": txt(dm, "codCateg"), "itens": itens,
-                         "matricula": txt(dm, "matricula")})
+                         "matricula": txt(dm, "matricula"), "cbo": txt(dm, "codCBO")})
         r.update(cpf=txt(ev, "ideTrabalhador", "cpfTrab"), periodo=txt(ev, "ideEvento", "perApur"), nome=txt(ev, "nmTrab"),
                  nascimento=d(txt(ev, "dtNascto")), demonstrativos=devs)
     elif tipo == "S-1210":

@@ -35,7 +35,7 @@ export function ImportTab({ cid, onImported }: { cid: number; onImported: () => 
     setErr(null); setMsg(null); setBusy(true);
     try {
       const r = await api(`/companies/${cid}/esocial/import/apply`, { method: "POST" });
-      setMsg(`${r.importados || 0} evento(s) importado(s) para o sistema${r.erros ? `, ${r.erros} com problema (veja abaixo)` : ""}.`);
+      setMsg(`${r.importados || 0} evento(s) importado(s) para o sistema${r.erros ? `, ${r.erros} com problema (veja abaixo)` : ""}.${cadMsg(r.cadastros)}`);
       evs.refresh(); onImported();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
@@ -191,16 +191,46 @@ function Jobs({ cid, jobs, canCancel, onChange }: { cid: number; jobs: any[]; ca
   );
 }
 
+function cadMsg(c: any): string {
+  if (!c) return "";
+  const parts = [];
+  if (c.socios_cadastrados) parts.push(`${c.socios_cadastrados} sócio(s)/diretor(es) cadastrado(s) pelas folhas`);
+  if (c.cadastros_completados) parts.push(`${c.cadastros_completados} cadastro(s) completado(s)`);
+  if (c.folhas_vinculadas) parts.push(`${c.folhas_vinculadas} folha(s) ligada(s) ao cadastro`);
+  return parts.length ? ` ${parts.join("; ")}.` : "";
+}
+
 function Payrolls({ cid, onOpen }: { cid: number; onOpen: (w: any) => void }) {
+  const { can } = useApp();
   const [per, setPer] = useState<string>("");
+  const [res, setRes] = useState<any | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const d = useData<any>(() => api(`/companies/${cid}/esocial/import/payrolls`, { query: { periodo: per } }), [cid, per]);
   if (!d.data?.periodos.length) return null;
+  async function registrations() {
+    setErr(null); setRes(null); setBusy(true);
+    try {
+      setRes(await api(`/companies/${cid}/esocial/import/registrations`, { method: "POST" }));
+      d.refresh();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
   return (
-    <Card title="Folhas já enviadas ao eSocial (histórico importado)" actions={
+    <Card title="Folhas já enviadas ao eSocial (histórico importado)" actions={<div className="flex items-center gap-2">
+      {can("folha.editar") && <Button variant="secondary" loading={busy} onClick={registrations}>Aproveitar cadastros das folhas</Button>}
       <Select value={d.data.periodo || ""} onChange={(e) => setPer(e.target.value)} className="w-36">
         {d.data.periodos.map((p: string) => <option key={p} value={p}>{p}</option>)}
-      </Select>}>
-      <p className="mb-2 text-xs text-slate-500">Somente leitura: valores exatamente como foram enviados ao eSocial pelo sistema anterior; não são recalculados nem contabilizados.</p>
+      </Select></div>}>
+      {err && <Alert>{err}</Alert>}
+      {res && (
+        <div className="mb-3 space-y-2">
+          <Alert tone="green">{cadMsg(res).trim() || "Nenhum cadastro novo: os trabalhadores das folhas já estão cadastrados e completos."}</Alert>
+          {res.avisos?.length > 0 && <Alert tone="amber"><ul className="list-disc pl-4">{res.avisos.map((a: string, i: number) => <li key={i}>{a}</li>)}</ul></Alert>}
+        </div>
+      )}
+      <p className="mb-2 text-xs text-slate-500">Valores exatamente como foram enviados ao eSocial pelo sistema anterior; não são recalculados nem contabilizados.
+        Eles servem para cadastrar sócios e diretores (com nome, nascimento e pró-labore informados nas folhas), completar cadastros, repetir a folha
+        anterior em um novo cálculo e compor a folha dos últimos 12 meses no Fator R.</p>
       {!d.data.trabalhadores.length ? <Empty>Nada neste período.</Empty> : (
         <Table>
           <thead><tr><th className={th}>Trabalhador</th><th className={th + " text-right"}>Proventos</th><th className={th + " text-right"}>Descontos</th><th className={th + " text-right"}>Líquido pago</th><th className={th}></th></tr></thead>

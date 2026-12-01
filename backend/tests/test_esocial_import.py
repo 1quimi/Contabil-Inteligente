@@ -160,7 +160,7 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch, clock):
 
     r = admin.post(f"{base}/import/apply")
     assert r.status_code == 200, r.text
-    assert r.json() == {"importados": len(source)}, admin.get(f"{base}/import/events?situacao=ERRO").json()
+    assert r.json()["importados"] == len(source) and not r.json().get("erros"), admin.get(f"{base}/import/events?situacao=ERRO").json()
 
     emps = admin.get(f"/api/companies/{b}/employees").json()
     assert [x["nome"] for x in emps] == ["Maria Souza"]
@@ -192,7 +192,7 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch, clock):
     clock.now += timedelta(days=1)
     r = admin.post(f"{base}/import/fetch", json={"inicio": "2026-03", "fim": "2026-03", "tabelas": False, "trabalhadores": False})
     assert r.json()["situacao"] == "CONCLUIDA"
-    assert admin.post(f"{base}/import/apply").json() == {}
+    assert not admin.post(f"{base}/import/apply").json().get("importados")
     # O XML baixado é prova: não pode ser alterado nem apagado
     with get_engine().connect() as conn:
         for sql in ("update esocial_downloads set xml = 'x'", "delete from esocial_downloads"):
@@ -301,4 +301,4 @@ def test_other_employer_events_are_ignored(admin, company):
     assert r.json()["novos"] == 1
     ev = admin.get(f"/api/companies/{z}/esocial/import/events").json()["eventos"][0]
     assert ev["situacao"] == "IGNORADO" and "outro empregador" in ev["mensagem"]
-    assert admin.post(f"/api/companies/{z}/esocial/import/apply").json() == {}
+    assert not admin.post(f"/api/companies/{z}/esocial/import/apply").json().get("importados")
