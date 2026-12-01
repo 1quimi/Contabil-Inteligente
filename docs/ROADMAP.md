@@ -51,14 +51,22 @@ Simplificações conhecidas (documentadas na tela ou aqui):
 - "Outros descontos" reduzem a própria despesa de pessoal na contabilização.
 - Guias (DARF, GPS/DCTFWeb, FGTS Digital) não são emitidas: dependem dos sistemas oficiais e virão com o eSocial.
 
-## Fase 4: certificados A1 e eSocial
-- Central de certificados (upload .pfx/.p12, criptografia no servidor, validade, alertas de 30/15/7 dias, registro de uso)
-- Uso do certificado A1 da empresa já instalado no Windows (repositório "Pessoal" do usuário, o mesmo do Chrome e do Edge),
-  escolhido na tela; a chave privada continua no computador e nunca vai ao navegador
-- Eventos S-1000 a S-2299, S-1200/1210/1298/1299 e SST: XML nos leiautes oficiais, validação por XSD, assinatura XMLDSig,
-  transmissão em lote, consulta de protocolo e recibos, fila assíncrona
-- Ambientes de produção restrita e produção; a ativação exige certificado A1 válido do empregador ou procurador
-  e cadastro da empresa no eSocial (documentado na entrega)
+## Fase 4: certificados A1 e eSocial (entregue)
+- Central de certificados: upload .pfx/.p12 criptografado no banco (arquivo e senha), validade, alertas de 30/15/7 dias,
+  registro imutável de cada uso, desativação que descarta arquivo e senha
+- Certificado A1 já instalado no Windows (repositório "Pessoal", o mesmo do Chrome e do Edge), escolhido na tela; a
+  assinatura e a transmissão são feitas pelo próprio Windows e a chave privada não sai de lá
+- Eventos no leiaute S-1.3, validados pelos XSDs oficiais antes de ficarem prontos: S-1000, S-1005, S-1010 (rubricas da
+  folha), S-1020, S-2200, S-2206, S-2230, S-2299, S-1200, S-1210 e S-1299
+- Assinatura XMLDSig (RSA-SHA256), lotes de até 50 eventos por grupo, envio SOAP com TLS mútuo, consulta do protocolo
+  (automática a cada 2 minutos e manual), recibos e ocorrências por evento
+- Produção restrita por padrão; produção exige confirmação expressa
+- Requisitos de ativação: [docs/ESOCIAL.md](ESOCIAL.md)
+
+Ainda não disponível (fazer no portal do eSocial enquanto isso):
+- Retificação e exclusão (S-3000) de eventos já aceitos; reabertura de período (S-1298)
+- Eventos de SST (S-2210, S-2220, S-2240), S-2205 (alteração cadastral), S-2300/S-2399 (sem vínculo) e S-1280
+- Guias (DCTFWeb, FGTS Digital): são geradas pelos sistemas oficiais a partir dos eventos aceitos
 
 ## Fase 5: assistente de IA e endurecimento
 - Assistente que consulta somente dados autorizados e nunca altera registros sem confirmação expressa

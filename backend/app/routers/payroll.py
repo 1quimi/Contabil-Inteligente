@@ -45,7 +45,8 @@ def emp_out(db, e: Employee, full: bool = False) -> dict:
            "contrato": e.contract_type.value, "fim_contrato": e.contract_end, "salario": e.salary, "jornada_semanal": e.weekly_hours,
            "centro_custo": {"id": cc.id, "codigo": cc.code, "nome": cc.name} if cc else None, "situacao": e.status.value}
     if full:
-        out.update({"pis": e.pis, "nascimento": e.birth_date, "email": e.email, "dados_bancarios": e.bank_info, "observacoes": e.notes})
+        out.update({"pis": e.pis, "nascimento": e.birth_date, "email": e.email, "dados_bancarios": e.bank_info, "observacoes": e.notes,
+                    "esocial": e.esocial or {}})
     return out
 
 
@@ -162,11 +163,13 @@ class LeaveIn(BaseModel):
     date: dt.date
     afastado: bool
     reason: str = Field(min_length=3, max_length=300)
+    cod_mot_afast: str | None = None  # Tabela 18 do eSocial
 
 
 @router.post(P + "/employees/{emp_id}/leave")
 def leave(emp_id: int, body: LeaveIn, ctx: CompanyCtx = Depends(require("folha.editar"))):
-    e = emp_svc.set_leave(ctx.db, _emp(ctx, emp_id), ctx.user, body.date, body.afastado, body.reason)
+    e = emp_svc.set_leave(ctx.db, _emp(ctx, emp_id), ctx.user, body.date, body.afastado, body.reason,
+                           body.cod_mot_afast or None)
     ctx.db.commit()
     return emp_out(ctx.db, e, True)
 

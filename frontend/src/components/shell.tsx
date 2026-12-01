@@ -3,7 +3,7 @@ import {
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
-  BadgeCheck, Calculator, Settings2, Table2,
+  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,6 +42,10 @@ const NAV: { group: string; items: Item[] }[] = [
     { href: "/folha/calculos", label: "Cálculos da folha", icon: Calculator, perm: "folha.ver" },
     { href: "/folha/tabelas", label: "Tabelas INSS e IRRF", icon: Table2, perm: "folha.ver" },
     { href: "/folha/configuracao", label: "Configuração", icon: Settings2, perm: "folha.ver" },
+  ] },
+  { group: "eSocial", items: [
+    { href: "/esocial", label: "Eventos e envio", icon: Send, perm: "esocial.ver" },
+    { href: "/certificados", label: "Certificados digitais", icon: KeyRound, office: "certificados.gerenciar" },
   ] },
   { group: "Relatórios", items: [
     { href: "/relatorios/balancete", label: "Balancete", icon: FileSpreadsheet, perm: "relatorios.ver" },

@@ -55,6 +55,7 @@ class Employee(Base):
     status: Mapped[EmployeeStatus] = mapped_column(Enum(EmployeeStatus, name="employee_status"))
     bank_info: Mapped[str | None] = mapped_column(EncryptedString(500))
     notes: Mapped[str | None] = mapped_column(Text)
+    esocial: Mapped[dict] = mapped_column(JSONType, default=dict)  # dados exigidos pelo eSocial (sexo, endereço...)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
