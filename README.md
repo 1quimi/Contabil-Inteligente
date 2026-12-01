@@ -2,11 +2,11 @@
 
 Plataforma web de contabilidade para escritórios contábeis e empresas brasileiras: escrituração em partidas dobradas,
 importação de extratos OFX, classificação automática com aprendizado, conciliação bancária, gestão financeira
-(contas a pagar e a receber, fluxo de caixa) e demonstrações contábeis com exportação em PDF, Excel e CSV.
+(contas a pagar e a receber, fluxo de caixa), demonstrações contábeis com exportação em PDF, Excel e CSV e folha de pagamento.
 
 **Tudo roda no seu computador**: banco de dados, API e telas. Nenhum serviço em nuvem é necessário.
 
-O desenvolvimento é feito em fases (veja [docs/ROADMAP.md](docs/ROADMAP.md)). Esta versão entrega as **Fases 1 (fundação) e 2 (financeiro e demonstrações)**.
+O desenvolvimento é feito em fases (veja [docs/ROADMAP.md](docs/ROADMAP.md)). Esta versão entrega as **Fases 1 (fundação), 2 (financeiro e demonstrações) e 3 (folha de pagamento)**.
 
 ## Arquitetura
 
@@ -115,7 +115,8 @@ partidas dobradas, bloqueio de períodos, estorno, rateio, apuração do resulta
 leitura OFX (SGML e XML, formatos numéricos brasileiros), duplicidades, classificação e aprendizado,
 conciliação, balancete, balanço, DRE, Diário, Razão, títulos a pagar/receber (parcelas, recorrência, competência,
 baixas com juros/multa/desconto, baixa pelo extrato, estornos), transferências, fluxo de caixa, inadimplência,
-DFC, DMPL, DLPA, notas explicativas, exportação PDF/Excel/CSV, autenticação, bloqueio por tentativas, permissões por empresa
+DFC, DMPL, DLPA, notas explicativas, exportação PDF/Excel/CSV, folha (INSS e IRRF conferidos com as tabelas oficiais,
+horas extras e DSR, férias, 13º, rescisão, contabilização e reabertura), autenticação, bloqueio por tentativas, permissões por empresa
 e isolamento entre escritórios.
 
 ## Regras de integridade contábil
@@ -126,7 +127,15 @@ Garantidas no PostgreSQL (não só na aplicação):
 - partidas só em contas analíticas, ativas e da mesma empresa;
 - nenhum lançamento em período encerrado;
 - lançamentos contabilizados não podem ser alterados nem excluídos; correção apenas por **estorno** (lançamento inverso vinculado);
-- a trilha de auditoria não pode ser alterada nem excluída.
+- a trilha de auditoria não pode ser alterada nem excluída;
+- o histórico contratual e salarial dos funcionários não pode ser alterado nem excluído.
+
+## Folha de pagamento: tabelas legais
+
+As tabelas de INSS e IRRF ficam em **Folha > Tabelas INSS e IRRF**, versionadas pelo início da vigência e com a fonte legal.
+O sistema já traz as oficiais de 2025 e 2026. Quando sair uma tabela nova, cadastre a nova vigência pela tela (ela vem
+preenchida com a anterior para você alterar só o que mudou). Sem tabela vigente para a competência, o cálculo é recusado
+em vez de usar valores errados. Os encargos patronais de cada empresa ficam em **Folha > Configuração**.
 
 ## Segurança
 

@@ -7,6 +7,7 @@ ALL = {
     "banco.ver", "banco.importar", "banco.classificar", "banco.regras", "banco.conciliar",
     "financeiro.ver", "financeiro.lancar", "financeiro.estornar",
     "relatorios.ver", "relatorios.notas",
+    "folha.ver", "folha.editar", "folha.fechar", "folha.tabelas",
     "usuarios.gerenciar", "auditoria.ver",
 }
 
@@ -19,8 +20,8 @@ ROLE_PERMISSIONS: dict[Role, set[str]] = {
         "banco.classificar", "banco.conciliar", "relatorios.ver", "financeiro.ver", "financeiro.lancar",
     },
     Role.FINANCEIRO: {"empresa.ver", "contabil.ver", "banco.ver", "banco.importar", "banco.conciliar", "relatorios.ver",
-                      "financeiro.ver", "financeiro.lancar", "financeiro.estornar"},
-    Role.DP: {"empresa.ver", "relatorios.ver"},
+                      "financeiro.ver", "financeiro.lancar", "financeiro.estornar", "folha.ver"},
+    Role.DP: {"empresa.ver", "relatorios.ver", "folha.ver", "folha.editar", "folha.fechar", "folha.tabelas"},
     Role.CLIENTE: {"empresa.ver", "contabil.ver", "banco.ver", "relatorios.ver", "financeiro.ver"},
 }
 

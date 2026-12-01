@@ -1,5 +1,6 @@
 """Primitivas de segurança: senhas, tokens de sessão e criptografia de campos sensíveis."""
 import hashlib
+import hmac
 import secrets
 
 import bcrypt
@@ -33,6 +34,13 @@ def new_session_token() -> str:
 
 def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def blind_index(value: str) -> str:
+    """Índice cego (HMAC-SHA256 com chave derivada da chave mestra): permite buscar/garantir unicidade
+    de um dado criptografado (ex.: CPF) sem guardá-lo em claro nem em hash simples, que seria reversível por força bruta."""
+    key = hashlib.sha256(b"ci-blind-index:" + get_settings().encryption_key.encode()).digest()
+    return hmac.new(key, value.encode(), hashlib.sha256).hexdigest()
 
 
 def _fernet() -> Fernet:
