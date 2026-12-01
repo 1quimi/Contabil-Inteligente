@@ -140,10 +140,16 @@ def prestart_db() -> None:
     (ou com antivírus examinando os arquivos), o PostgreSQL precisa de mais tempo para se recuperar e a
     abertura falhava com TimeoutExpired. Aqui esperamos até 3 minutos; o pgserver encontra o banco já ligado.
     """
-    if not (PGDATA / "PG_VERSION").exists():
-        return  # primeira vez: o pgserver cria o banco
     from pgserver._commands import POSTGRES_BIN_PATH
     from pgserver.utils import PostmasterInfo, find_suitable_port
+
+    ext = ".exe" if os.name == "nt" else ""
+    if not (PGDATA / "PG_VERSION").exists():
+        # Criamos o banco nós mesmos (mesmas opções do pgserver) para que ele nunca seja ligado com o log
+        # dentro da pasta de dados (ver abaixo).
+        shutil.rmtree(PGDATA, ignore_errors=True)
+        run([POSTGRES_BIN_PATH / f"initdb{ext}", "-D", PGDATA, "--auth=trust", "--auth-local=trust",
+             "--encoding=utf8", "-U", "postgres"], stdout=subprocess.DEVNULL)
 
     pid_file = PGDATA / "postmaster.pid"
     info = PostmasterInfo.read_from_pgdata(PGDATA)
@@ -159,8 +165,12 @@ def prestart_db() -> None:
         # reaproveitado pelo Windows para outro programa. Sem um postgres vivo, o arquivo é lixo.
         pid_file.unlink()
     port = find_suitable_port("127.0.0.1")
-    exe = POSTGRES_BIN_PATH / ("pg_ctl.exe" if os.name == "nt" else "pg_ctl")
-    log = PGDATA / "log"
+    exe = POSTGRES_BIN_PATH / f"pg_ctl{ext}"
+    # O log fica FORA da pasta de dados. Dentro dela (como o pgserver faz), quando a janela era fechada no meio
+    # de uma consulta o PostgreSQL entrava em recuperação, tentava sincronizar o próprio arquivo de log que ele
+    # mesmo mantinha aberto e, no Windows, ficava preso em "sharing violation" para sempre.
+    log = LOCAL / "postgres.log"
+    (PGDATA / "log").unlink(missing_ok=True)
     # Saída descartada (as mensagens ficam no log do banco): ler por "pipe" pode travar no Windows.
     code = subprocess.call([str(exe), "-D", str(PGDATA), "-w", "-t", "180", "-o", '-h "127.0.0.1"', "-o", f"-p {port}",
                             "-l", str(log), "start"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
