@@ -1,0 +1,3 @@
+# Scripts do Windows precisam de CRLF para o cmd.exe
+*.bat text eol=crlf
+*.sh text eol=lf
