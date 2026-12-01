@@ -1,13 +1,14 @@
 """eSocial por empresa: configuração, geração dos eventos, envio em lote e consulta do processamento."""
-from fastapi import APIRouter, Depends, Response
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.deps import CompanyCtx, require
-from app.models import Certificate, Employee, ESocialBatch, ESocialEvent, ESocialStatus
+from app.models import Certificate, Employee, ESocialBatch, ESocialDownload, ESocialEvent, ESocialImportJob, ESocialStatus
 from app.services import certificates as certs
 from app.services import esocial as svc
-from app.services.common import DomainError, audit, only_digits
+from app.services import esocial_import as imp
+from app.services.common import DomainError, audit, only_digits, valid_cpf
 
 router = APIRouter(tags=["eSocial"])
 P = "/api/companies/{company_id}/esocial"
@@ -238,3 +239,96 @@ def query_batch(batch_id: int, ctx: CompanyCtx = Depends(require("esocial.enviar
     ctx.db.commit()
     evs = list(ctx.db.scalars(select(ESocialEvent).where(ESocialEvent.batch_id == b.id).order_by(ESocialEvent.id)))
     return batch_out(b, evs)
+
+
+# ------------------------------------------------------------------ importação do que já está no eSocial
+
+class FetchIn(BaseModel):
+    ambiente: int = Field(1, ge=1, le=2)
+    inicio: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    fim: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
+    tabelas: bool = True
+    periodicos: bool = True
+    trabalhadores: bool = True
+    cpfs: list[str] = []
+
+
+def job_out(j) -> dict:
+    return {"id": j.id, "situacao": j.status, "progresso": j.progress, "registro": j.log or [], "contagem": j.counts or {},
+            "parametros": {k: v for k, v in (j.params or {}).items() if k != "cpfs"}, "iniciada_em": j.created_at,
+            "concluida_em": j.finished_at}
+
+
+@router.post(P + "/import/fetch", status_code=202)
+def import_fetch(body: FetchIn, ctx: CompanyCtx = Depends(require("esocial.enviar"))):
+    if body.inicio > body.fim:
+        raise DomainError("O mês inicial deve ser anterior ao final.")
+    if body.inicio < "2018-01":
+        raise DomainError("O eSocial começou em 2018: use um mês a partir de 2018-01.")
+    cpfs = []
+    for c in body.cpfs:
+        d = only_digits(c)
+        if d and not valid_cpf(d):
+            raise DomainError(f"CPF inválido: {c}")
+        if d:
+            cpfs.append(d)
+    params = body.model_dump() | {"cpfs": cpfs}
+    job = imp.start_job(ctx.db, ctx.company, ctx.user, params)
+    return job_out(job)
+
+
+@router.get(P + "/import/jobs")
+def import_jobs(ctx: CompanyCtx = Depends(require("esocial.ver"))):
+    rows = ctx.db.scalars(select(ESocialImportJob).where(ESocialImportJob.company_id == ctx.company_id)
+                          .order_by(ESocialImportJob.id.desc()).limit(10))
+    return {"buscas": [job_out(j) for j in rows]}
+
+
+@router.post(P + "/import/files")
+async def import_files(files: list[UploadFile] = File(...), ctx: CompanyCtx = Depends(require("esocial.gerar"))):
+    data = []
+    total = 0
+    for f in files[:200]:
+        b = await f.read(imp.MAX_ZIP_BYTES + 1)
+        total += len(b)
+        if total > imp.MAX_ZIP_BYTES:
+            raise DomainError("Arquivos grandes demais: envie no máximo 50 MB por vez.")
+        data.append((f.filename or "arquivo.xml", b))
+    res = imp.read_files(ctx.db, ctx.company, ctx.user, data)
+    ctx.db.commit()
+    return res
+
+
+@router.get(P + "/import/events")
+def import_events(situacao: str | None = None, ctx: CompanyCtx = Depends(require("esocial.ver"))):
+    stmt = select(ESocialDownload).where(ESocialDownload.company_id == ctx.company_id)
+    if situacao:
+        stmt = stmt.where(ESocialDownload.status == situacao)
+    rows = ctx.db.scalars(stmt.order_by(ESocialDownload.id.desc()).limit(1000)).all()
+    counts = dict(ctx.db.execute(select(ESocialDownload.status, func.count()).where(ESocialDownload.company_id == ctx.company_id)
+                                 .group_by(ESocialDownload.status)).all())
+    return {"contagem": counts, "eventos": [
+        {"id": r.id, "tipo": r.event_type, "nome": svc.E.NOMES.get(r.event_type, r.event_type), "event_id": r.event_id,
+         "recibo": r.receipt, "origem": r.source, "ambiente": r.environment, "situacao": r.status, "mensagem": r.message,
+         "resumo": r.data or {}, "funcionario_id": r.employee_id, "baixado_em": r.created_at} for r in rows]}
+
+
+@router.get(P + "/import/events/{dl_id}/xml")
+def import_event_xml(dl_id: int, ctx: CompanyCtx = Depends(require("esocial.ver"))):
+    r = ctx.db.get(ESocialDownload, dl_id)
+    if r is None or r.company_id != ctx.company_id:
+        raise DomainError("Evento não encontrado.", status_code=404)
+    return Response(r.xml, media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{r.event_type}-{r.event_id}.xml"'})
+
+
+@router.post(P + "/import/apply")
+def import_apply(ctx: CompanyCtx = Depends(require("esocial.gerar"))):
+    res = imp.apply(ctx.db, ctx.company, ctx.user)
+    ctx.db.commit()
+    return res
+
+
+@router.get(P + "/import/payrolls")
+def import_payrolls(periodo: str | None = None, ctx: CompanyCtx = Depends(require("folha.ver"))):
+    return imp.payroll_history(ctx.db, ctx.company, periodo)

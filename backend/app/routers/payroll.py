@@ -61,7 +61,7 @@ def _emp(ctx: CompanyCtx, emp_id: int) -> Employee:
 
 class EmployeeIn(BaseModel):
     kind: WorkerKind = WorkerKind.EMPREGADO
-    registration: str = Field(min_length=1, max_length=20)
+    registration: str = Field(min_length=1, max_length=30)
     name: str = Field(min_length=3, max_length=200)
     cpf: str
     pis: str | None = None

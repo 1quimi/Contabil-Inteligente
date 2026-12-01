@@ -23,6 +23,8 @@ class Settings(BaseSettings):
     esocial_ca_bundle: str = ""
     # Consulta automática dos lotes enviados (segundos; 0 desliga).
     esocial_poll_seconds: int = 120
+    # Importação do eSocial: busca executada na própria requisição (só para testes) em vez de segundo plano.
+    esocial_import_sync: bool = False
     pfx_max_bytes: int = 64 * 1024
 
 

@@ -3,6 +3,7 @@ import { RefreshCw, Send } from "lucide-react";
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
+import { ImportTab } from "@/components/esocial-import";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, PageHeader, Select, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -12,7 +13,7 @@ export default function Page() {
   return <CompanyPage perm="esocial.ver">{(cid) => <ESocial cid={cid} />}</CompanyPage>;
 }
 
-const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["config", "Configuração"]] as const;
+const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["importar", "Importar do eSocial"], ["config", "Configuração"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 const SITUACAO: Record<string, [string, "gray" | "green" | "red" | "amber" | "blue"]> = {
@@ -42,15 +43,16 @@ function ESocial({ cid }: { cid: number }) {
             <Alert tone="amber">Antes de transmitir: <ul className="ml-4 list-disc">{c.pendencias.map((p: string) => <li key={p}>{p}</li>)}</ul></Alert>
           )}
           {msg && <Alert tone="green">{msg}</Alert>}
-          <div className="mb-3 flex gap-1 border-b border-slate-200">
+          <div className="mb-3 flex gap-1 overflow-x-auto border-b border-slate-200">
             {TABS.map(([k, l]) => (
               <button key={k} onClick={() => { setTab(k); setMsg(null); }}
-                className={cx("-mb-px border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-700 font-medium text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{l}</button>
+                className={cx("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-700 font-medium text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{l}</button>
             ))}
           </div>
           {tab === "pendencias" && <Generate cid={cid} onDone={(m) => { notify(m); setTab("eventos"); }} />}
           {tab === "eventos" && <Events cid={cid} cfg={c} onSent={(m) => { notify(m); setTab("lotes"); }} />}
           {tab === "lotes" && <Batches cid={cid} />}
+          {tab === "importar" && <ImportTab cid={cid} onImported={() => cfg.refresh()} />}
           {tab === "config" && <Config cid={cid} c={c} onSaved={(d) => { cfg.setData(d); setMsg("Configuração salva."); }} />}
         </>
       )}

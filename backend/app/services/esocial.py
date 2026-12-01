@@ -56,6 +56,11 @@ ACTION_ENVIO = NS_ENVIO_WS + "/ServicoEnviarLoteEventos/EnviarLoteEventos"
 ACTION_CONSULTA = NS_CONSULTA_WS + "/ServicoConsultarLoteEventos/ConsultarLoteEventos"
 LOTACAO = "LOT01"
 
+
+def lotacao(cfg) -> str:
+    """Código da lotação tributária: o já existente no eSocial (importado) ou o padrão do sistema."""
+    return (cfg.data or {}).get("cod_lotacao") or LOTACAO
+
 MOTIVO_DESLIG = {"SEM_JUSTA_CAUSA": "02", "JUSTA_CAUSA": "01", "PEDIDO_DEMISSAO": "07", "TERMINO_CONTRATO": "06", "ACORDO": "33"}
 TIPO_DEP = {DependentRelation.CONJUGE: "01", DependentRelation.COMPANHEIRO: "02", DependentRelation.FILHO: "03",
             DependentRelation.ENTEADO: "03", DependentRelation.PAI_MAE: "09", DependentRelation.OUTRO: "99"}
@@ -162,13 +167,15 @@ def _new_id(db: Session, company: Company) -> str:
 
 
 def _store(db: Session, company: Company, user: User | None, event_type: str, reference: str, description: str, data: dict,
-           *, employee_id: int | None = None, period: str | None = None) -> ESocialEvent:
+           *, employee_id: int | None = None, period: str | None = None, skip_sent: bool = False) -> ESocialEvent | None:
     cfg = config_for(db, company)
     current = db.scalars(select(ESocialEvent).where(ESocialEvent.company_id == company.id, ESocialEvent.reference == reference,
                                                     ESocialEvent.environment == cfg.environment,
                                                     ESocialEvent.status != ESocialStatus.SUBSTITUIDO)).all()
     for ev in current:
         if ev.status in (ESocialStatus.ENVIADO, ESocialStatus.ACEITO):
+            if skip_sent:
+                return None
             raise DomainError(f"{event_type} já transmitido para esta referência ({ev.status.value.lower()}). "
                               "Retificação de eventos aceitos ainda não está disponível no sistema; faça-a no portal do eSocial.",
                               status_code=409)
@@ -207,19 +214,23 @@ def generate_tables(db: Session, company: Company, user: User) -> list[ESocialEv
     out = [
         _store(db, company, user, "S-1000", "S-1000", "Informações do empregador",
                {"iniValid": cfg.start_period, "classTrib": cfg.class_trib, "indDesFolha": cfg.ind_des_folha,
-                "indOptRegEletron": cfg.ind_opt_reg_eletron}),
+                "indOptRegEletron": cfg.ind_opt_reg_eletron}, skip_sent=True),
     ]
     rat = None
     if ps and ps.rat_pct in (Decimal("1"), Decimal("2"), Decimal("3")):
         rat = int(ps.rat_pct)
     out.append(_store(db, company, user, "S-1005", f"S-1005:{company.cnpj}", "Estabelecimento matriz",
                       {"cnpj": company.cnpj, "iniValid": cfg.start_period, "cnae": company.cnae_principal,
-                       "aliqRat": rat, "fap": ps.fap.quantize(Decimal("0.0001")) if (ps and rat) else None}))
-    out.append(_store(db, company, user, "S-1020", f"S-1020:{LOTACAO}", "Lotação tributária da empresa",
-                      {"codLotacao": LOTACAO, "iniValid": cfg.start_period, "fpas": cfg.fpas, "codTercs": cfg.cod_tercs}))
+                       "aliqRat": rat, "fap": ps.fap.quantize(Decimal("0.0001")) if (ps and rat) else None}, skip_sent=True))
+    out.append(_store(db, company, user, "S-1020", f"S-1020:{lotacao(cfg)}", "Lotação tributária da empresa",
+                      {"codLotacao": lotacao(cfg), "iniValid": cfg.start_period, "fpas": cfg.fpas, "codTercs": cfg.cod_tercs}, skip_sent=True))
     for r in RUBRICAS.values():
         out.append(_store(db, company, user, "S-1010", f"S-1010:{r.codigo}", f"Rubrica {r.codigo} - {r.descricao}",
-                          {"rubrica": r, "ideTabRubr": ID_TABELA, "iniValid": cfg.start_period}))
+                          {"rubrica": r, "ideTabRubr": ID_TABELA, "iniValid": cfg.start_period}, skip_sent=True))
+    # Tabelas já transmitidas (ou importadas do eSocial) não são geradas de novo; só o que falta.
+    out = [e for e in out if e is not None]
+    if not out:
+        raise DomainError("As tabelas já foram transmitidas ao eSocial; não há o que gerar.", status_code=409)
     audit(db, user, "esocial.gerar_tabelas", "company", company.id, company_id=company.id, after={"eventos": len(out)})
     return out
 
@@ -354,7 +365,7 @@ def generate_termination(db: Session, company: Company, user: User, run_id: int)
     proj = date.fromordinal(end.toordinal() + notice_days(e.admission_date, end)) if indenizado else None
     data = {"cpf": e.cpf, "matricula": e.registration, "mtvDeslig": MOTIVO_DESLIG[tipo], "dtDeslig": end,
             "indPagtoAPI": indenizado, "dtProjFimAPI": proj, "ideDmDev": dm_dev(run),
-            "estabLot": {"cnpj": company.cnpj, "codLotacao": LOTACAO}, "itens": _items(slip, "RESCISAO"),
+            "estabLot": {"cnpj": company.cnpj, "codLotacao": lotacao(cfg)}, "itens": _items(slip, "RESCISAO"),
             "indSimples": _ind_simples(cfg)}
     return _store(db, company, user, "S-2299", f"S-2299:emp:{e.id}", f"Desligamento de {e.name} em {end:%d/%m/%Y}", data,
                   employee_id=e.id)
@@ -399,7 +410,7 @@ def generate_remuneration(db: Session, company: Company, user: User, period: str
                              "matricula": e.registration if e.kind == WorkerKind.EMPREGADO else None})
         if not devs:
             continue
-        data = {"cpf": e.cpf, "indApuracao": ind, "perApur": per, "estabLot": {"cnpj": company.cnpj, "codLotacao": LOTACAO},
+        data = {"cpf": e.cpf, "indApuracao": ind, "perApur": per, "estabLot": {"cnpj": company.cnpj, "codLotacao": lotacao(cfg)},
                 "demonstrativos": devs, "indSimples": _ind_simples(cfg),
                 "infoComplem": {"nome": e.name, "dtNascto": e.birth_date} if e.kind == WorkerKind.SOCIO else None}
         out.append(_store(db, company, user, "S-1200", f"S-1200:{per}:emp:{e.id}", f"Remuneração de {e.name} ({per})", data,

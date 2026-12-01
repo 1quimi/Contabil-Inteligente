@@ -47,5 +47,21 @@ Windows a conexão usa as autoridades confiáveis do próprio Windows.
   bloqueia a geração de outro evento para a mesma referência).
 - XML transmitido nunca é alterado nem apagado (bloqueio no banco); fica disponível para download.
 
+## 6. Importar o que já está no eSocial (eSocial › Importar do eSocial)
+Para empresas que já enviavam o eSocial por outro sistema:
+- **Buscar no eSocial**: com o certificado escolhido na configuração, usa os serviços oficiais de consulta de
+  identificadores e de download de eventos (somente leitura; nada é alterado no eSocial). Busca as tabelas, as folhas
+  enviadas (S-1200/S-1210 por mês) e os eventos de cada trabalhador (CPFs já cadastrados, os que aparecem nas folhas
+  baixadas e os digitados). Roda em segundo plano e mostra o andamento.
+- **Enviar arquivos XML**: XMLs exportados pelo sistema anterior (um ou vários eventos por arquivo, ou .zip).
+- **Importar para o sistema**: cria ou completa configuração (classificação, FPAS, lotação), rubricas, funcionários
+  (dados do eSocial, dependentes, histórico de alterações, afastamentos e desligamentos) e guarda as folhas enviadas
+  como histórico somente leitura. Cada evento com recibo fica marcado como já transmitido, então o sistema não o gera de
+  novo para o mesmo ambiente. O que já está cadastrado não é sobrescrito; eventos de outro empregador são ignorados.
+
+Limites do eSocial: a consulta por empregador devolve até 50 eventos por período (os demais vêm pela consulta por
+trabalhador); o download é feito de 10 em 10 eventos; há limite diário de solicitações. Se o limite for atingido, o que
+já foi baixado fica guardado e a busca pode ser repetida depois sem duplicar nada.
+
 ## Limitações atuais
 Veja a lista em [ROADMAP.md](ROADMAP.md#fase-4-certificados-a1-e-esocial-entregue).
