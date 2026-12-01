@@ -256,7 +256,10 @@ class FetchIn(BaseModel):
 
 
 def job_out(j) -> dict:
-    return {"id": j.id, "situacao": j.status, "progresso": j.progress, "registro": j.log or [], "contagem": j.counts or {},
+    c = j.counts or {}
+    return {"id": j.id, "situacao": j.status, "progresso": j.progress, "registro": j.log or [],
+            "contagem": {k: v for k, v in c.items() if k not in ("fila", "pendentes")},
+            "etapas_restantes": len(c.get("fila") or []) + (1 if c.get("pendentes") else 0),
             "parametros": {k: v for k, v in (j.params or {}).items() if k != "cpfs"}, "iniciada_em": j.created_at,
             "concluida_em": j.finished_at}
 
@@ -284,6 +287,11 @@ def import_jobs(ctx: CompanyCtx = Depends(require("esocial.ver"))):
     rows = ctx.db.scalars(select(ESocialImportJob).where(ESocialImportJob.company_id == ctx.company_id)
                           .order_by(ESocialImportJob.id.desc()).limit(10))
     return {"buscas": [job_out(j) for j in rows]}
+
+
+@router.post(P + "/import/jobs/{job_id}/cancel")
+def import_cancel(job_id: int, ctx: CompanyCtx = Depends(require("esocial.enviar"))):
+    return job_out(imp.cancel_job(ctx.db, ctx.company, ctx.user, job_id))
 
 
 @router.post(P + "/import/files")

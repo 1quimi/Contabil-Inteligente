@@ -15,7 +15,7 @@ from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -24,6 +24,7 @@ from app.esocial import eventos as E
 from app.esocial.rubricas import ID_TABELA, RUBRICAS
 from app.models import (
     Certificate,
+    CertificateUse,
     Company,
     ContractType,
     Dependent,
@@ -61,7 +62,7 @@ class LimitReached(Exception):
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return _brt_now().astimezone(timezone.utc)
 
 
 # ------------------------------------------------------------------ armazenamento
@@ -141,6 +142,54 @@ def read_files(db: Session, company: Company, user: User, files: list[tuple[str,
 
 
 # ------------------------------------------------------------------ busca no eSocial
+#
+# Regras do serviço (Manual de Orientação do Desenvolvedor do eSocial, seções 7.7.7 e 7.8.7):
+#  - não aceita consultas nem downloads entre os dias 1 e 7 de cada mês;
+#  - cada empregador tem no máximo 10 acessos por dia, somando consultas de identificadores e downloads;
+#  - uma solicitação por vez por empregador; cada consulta devolve até 50 identificadores e cada download até 50 eventos;
+#  - a data final das consultas deve ser pelo menos uma hora antes do momento atual.
+# Por isso a busca é feita em etapas: usa os acessos do dia, pausa e continua sozinha no próximo dia permitido.
+
+BRT = timezone(timedelta(hours=-3))  # horário de Brasília (sem horário de verão desde 2019)
+JANELA_ANO, JANELA_MES = "ano", "mes"
+ULTIMO_DIA_BLOQUEADO = 7
+
+
+class Pause(Exception):
+    """Interrompe a busca até `until` (horário de Brasília), mantendo a fila para continuar depois."""
+
+    def __init__(self, until: datetime, reason: str):
+        super().__init__(reason)
+        self.until, self.reason = until, reason
+
+
+def _brt_now() -> datetime:
+    return datetime.now(BRT)
+
+
+def _next_allowed_day(now: datetime) -> datetime:
+    """Primeiro instante em que o serviço de download volta a aceitar solicitações."""
+    if now.day <= ULTIMO_DIA_BLOQUEADO:
+        return now.replace(day=ULTIMO_DIA_BLOQUEADO + 1, hour=0, minute=5, second=0, microsecond=0)
+    tomorrow = (now + timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    if tomorrow.day <= ULTIMO_DIA_BLOQUEADO:
+        return tomorrow.replace(day=ULTIMO_DIA_BLOQUEADO + 1)
+    return tomorrow
+
+
+def calls_today(db: Session, company_id: int, now: datetime | None = None) -> int:
+    """Acessos aos serviços de consulta/download já feitos hoje (dia de Brasília) para esta empresa."""
+    now = now or _brt_now()
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    return db.scalar(select(func.count(CertificateUse.id)).where(
+        CertificateUse.company_id == company_id, CertificateUse.action == "consulta",
+        CertificateUse.created_at >= start.astimezone(timezone.utc),
+        or_(CertificateUse.detail.like("ConsultarIdentificadores%"), CertificateUse.detail.like("SolicitarDownload%")))) or 0
+
+
+def _fmt(dt: datetime) -> str:
+    return dt.astimezone(BRT).strftime("%d/%m/%Y às %H:%M")
+
 
 class Fetcher:
     def __init__(self, db: Session, company: Company, user: User | None, environment: int, job: ESocialImportJob):
@@ -153,6 +202,7 @@ class Fetcher:
         self.signer = certs.signer_for(cert)
         self.emp = es.employer(company)
         self.calls = 0
+        self.limit = get_settings().esocial_download_daily_limit
 
     def log(self, msg: str, progress: str | None = None) -> None:
         self.job.log = [*(self.job.log or []), {"em": _now().isoformat(timespec="seconds"), "msg": msg[:400]}][-300:]
@@ -160,7 +210,15 @@ class Fetcher:
             self.job.progress = progress[:300]
         self.db.commit()
 
+    def ensure_budget(self) -> None:
+        now = _brt_now()
+        if now.day <= ULTIMO_DIA_BLOQUEADO:
+            raise Pause(_next_allowed_day(now), "O eSocial não aceita consultas nem downloads entre os dias 1 e 7 de cada mês.")
+        if calls_today(self.db, self.company.id, now) >= self.limit:
+            raise Pause(_next_allowed_day(now), f"Os {self.limit} acessos do dia permitidos pelo eSocial já foram usados.")
+
     def call(self, op: str, request: bytes, url_key: str):
+        self.ensure_budget()
         signed = self.signer.sign(request)
         errs = D.validate_request(op, signed)
         if errs:
@@ -176,9 +234,11 @@ class Fetcher:
             raise
         except Exception as ex:  # noqa: BLE001
             certs.log_use(self.db, self.cert, self.user, "consulta", f"{op}: falha de conexão", company_id=self.company.id,
-                          success=False)
+                          success=False, at=_now())
             raise DomainError(f"Falha de conexão com o eSocial ({type(ex).__name__}).")
-        certs.log_use(self.db, self.cert, self.user, "consulta", op, company_id=self.company.id, success=res.status == 200)
+        certs.log_use(self.db, self.cert, self.user, "consulta", op, company_id=self.company.id, success=res.status == 200,
+                      at=_now())
+        self.db.flush()
         root = D.parse_soap(res.body)
         if root is None:
             raise DomainError(f"Resposta inesperada do eSocial (HTTP {res.status}).")
@@ -187,52 +247,29 @@ class Fetcher:
             raise DomainError(f"O eSocial recusou a solicitação: {fault[:300]}")
         return root
 
-    def _check(self, res: dict, what: str) -> None:
-        if res["codigo"] not in SUCESSO and not res.get("eventos") and not res.get("arquivos"):
-            msg = res.get("mensagem") or "sem descrição"
-            low = msg.lower()
-            if "limite" in low or "excedid" in low or "quantidade máxima" in low:
-                raise LimitReached(f"{what}: {msg}")
-            self.log(f"{what}: {res['codigo']} - {msg}")
+    def check(self, res: dict, what: str) -> bool:
+        """True se a resposta trouxe dados. Pausa ou interrompe conforme o código de retorno do eSocial."""
+        code, msg = res["codigo"], res.get("mensagem") or "sem descrição"
+        if code in SUCESSO or res.get("eventos") or res.get("arquivos"):
+            return True
+        low = msg.lower()
+        now = _brt_now()
+        if code == "403" or "dias" in low and "do mês" in low:
+            raise Pause(_next_allowed_day(now), f"O eSocial respondeu: {msg}")
+        if code == "405" or "limite" in low or "excedid" in low or "esgotado" in low:
+            raise Pause(_next_allowed_day(now), f"O eSocial respondeu: {msg}")
+        if code == "404":  # outra solicitação deste empregador ainda em andamento
+            raise Pause(now + timedelta(minutes=30), f"O eSocial respondeu: {msg}")
+        if code == "406":  # nada encontrado com os filtros
+            return False
+        if code == "410":
+            raise WindowTooLong(msg)
+        self.log(f"{what}: {code} - {msg}")
+        return False
 
-    def identifiers(self, op: str, build, what: str, paged: bool = True) -> dict[str, str | None]:
-        """Consulta com paginação por dhUltimoEvtRetornado (o eSocial devolve até 50 por vez)."""
-        out: dict[str, str | None] = {}
-        start = None
-        for _ in range(40):
-            res = D.parse_identificadores(self.call(op, build(start), "identificadores"))
-            self._check(res, what)
-            before = len(out)
-            for e in res["eventos"]:
-                if e["id"]:
-                    out[e["id"]] = e["recibo"]
-            if not paged or len(out) >= res["total"] or len(out) == before or not res["ultimo"]:
-                if res["total"] > len(out) and not paged:
-                    self.log(f"{what}: o eSocial tem {res['total']} eventos e devolve até 50 nesta consulta; "
-                             "os demais virão pela consulta por trabalhador.")
-                break
-            start = datetime.fromisoformat(res["ultimo"][:19])
-        return out
 
-    def download(self, ids: dict[str, str | None]) -> int:
-        have = set(self.db.scalars(select(ESocialDownload.event_id).where(ESocialDownload.company_id == self.company.id,
-                                                                          ESocialDownload.event_id.in_(list(ids)))))
-        todo = [i for i in ids if i not in have]
-        new = 0
-        for k in range(0, len(todo), D.MAX_IDS_DOWNLOAD):
-            chunk = todo[k:k + D.MAX_IDS_DOWNLOAD]
-            res = D.parse_download(self.call("SolicitarDownloadEventosPorId", D.download_por_id(self.emp, chunk), "download"))
-            self._check(res, "Download")
-            for a in res["arquivos"]:
-                if a["xml"] and a["id"]:
-                    if store(self.db, self.company, self.user, self.env, "ESOCIAL", a["id"], a["xml"], a["recibo"] or ids.get(a["id"])):
-                        new += 1
-                elif a["mensagem"]:
-                    self.log(f"Download {a['id'] or ''}: {a['codigo']} - {a['mensagem']}")
-            self.job.counts = {**(self.job.counts or {}), "baixados": (self.job.counts or {}).get("baixados", 0) + len(res["arquivos"])}
-            self.log(f"Baixados {min(k + D.MAX_IDS_DOWNLOAD, len(todo))} de {len(todo)} eventos.",
-                     f"Baixando eventos ({min(k + D.MAX_IDS_DOWNLOAD, len(todo))}/{len(todo)})")
-        return new
+class WindowTooLong(Exception):
+    pass
 
 
 def _months(ini: str, fim: str) -> list[str]:
@@ -258,8 +295,126 @@ def _cpfs_from_downloads(db: Session, company_id: int) -> set[str]:
     return out
 
 
+def _plan(db: Session, company: Company, p: dict) -> list[dict]:
+    """Fila de consultas. Os eventos periódicos (S-1200/S-1210) vêm pela consulta por trabalhador (manual, seção 7.7.11)."""
+    steps: list[dict] = []
+    if p.get("tabelas"):
+        steps += [{"t": "tabela", "tp": tp} for tp in TABELAS]
+    if p.get("trabalhadores") or p.get("periodicos"):
+        cpfs = set(p.get("cpfs") or [])
+        cpfs |= {e.cpf for e in db.scalars(select(Employee).where(Employee.company_id == company.id))}
+        cpfs |= _cpfs_from_downloads(db, company.id)
+        if not cpfs:
+            # O eSocial só lista eventos de trabalhador por CPF. Sem nenhum CPF conhecido, tenta descobrir os trabalhadores
+            # pelas remunerações (S-1200) do último mês fechado do período; os CPFs encontrados entram na fila.
+            ultimo = min(p["fim"], (_brt_now().replace(day=1) - timedelta(days=1)).strftime("%Y-%m"))
+            steps += [{"t": "descobrir", "per": max(ultimo, p["inicio"])}, {"t": "cpfs", "ini": f"{p['inicio']}-01"}]
+        steps += _worker_steps(sorted(cpfs), f"{p['inicio']}-01")
+    return steps
+
+
+def _worker_steps(cpfs: list[str], ini: str) -> list[dict]:
+    return [{"t": "trab", "cpf": cpf, "n": n, "de": len(cpfs), "ini": ini, "janela": JANELA_ANO} for n, cpf in enumerate(cpfs, 1)]
+
+
+def _month_end(d: date) -> date:
+    return date(d.year + (d.month == 12), d.month % 12 + 1, 1) - timedelta(days=1)
+
+
+def _run_step(f: Fetcher, step: dict, fim_param: str, pending: dict) -> bool:
+    """Executa uma consulta (uma página). Devolve True quando a etapa terminou."""
+    if step["t"] == "cpfs":  # depois da descoberta: consulta cada trabalhador encontrado
+        cpfs = sorted(_cpfs_from_downloads(f.db, f.company.id))
+        if cpfs:
+            f.log(f"{len(cpfs)} trabalhador(es) encontrados. Consultando os eventos de cada um.")
+            f.job.counts = {**(f.job.counts or {}), "novas_etapas": _worker_steps(cpfs, step["ini"])}
+        else:
+            f.log("Nenhum trabalhador encontrado sem CPF. O eSocial só lista admissões, folhas e pagamentos pelo CPF: "
+                  "informe os CPFs na busca ou importe os arquivos XML do sistema anterior.")
+        return True
+    if step["t"] == "descobrir":
+        f.log(f"Procurando os trabalhadores pelas remunerações (S-1200) de {step['per']}...", "Procurando trabalhadores")
+        res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosEmpregador",
+                                             D.consulta_empregador(f.emp, "S-1200", step["per"]), "identificadores"))
+        if f.check(res, f"S-1200 {step['per']}"):
+            for e in res["eventos"]:
+                if e["id"]:
+                    pending[e["id"]] = e["recibo"]
+        return True
+    if step["t"] == "tabela":
+        f.log(f"Consultando a tabela {step['tp']}...", f"Consultando tabelas ({step['tp']})")
+        start = datetime.fromisoformat(step["cursor"]) if step.get("cursor") else None
+        res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosTabela",
+                                             D.consulta_tabela(f.emp, step["tp"], start,
+                                                               None if start is None else (_brt_now() - timedelta(hours=1, minutes=5)).replace(tzinfo=None)),
+                                             "identificadores"))
+        what = f"Tabela {step['tp']}"
+    else:
+        a = date.fromisoformat(step["ini"])
+        y1, m1 = map(int, fim_param.split("-"))
+        limit = _brt_now() - timedelta(hours=1, minutes=5)
+        last = min(_month_end(date(y1, m1, 1)), limit.date())
+        if a > last:
+            return True
+        b = min(date(a.year, 12, 31) if step["janela"] == JANELA_ANO else _month_end(a), last)
+        end = datetime(b.year, b.month, b.day, 23, 59, 59)
+        end = min(end, limit.replace(tzinfo=None, microsecond=0))
+        start = datetime.fromisoformat(step["cursor"]) if step.get("cursor") else datetime(a.year, a.month, a.day)
+        f.log(f"Consultando eventos do trabalhador {step['n']} de {step['de']} ({a:%m/%Y} a {b:%m/%Y})...",
+              f"Consultando trabalhadores ({step['n']}/{step['de']})")
+        try:
+            res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosTrabalhador",
+                                                 D.consulta_trabalhador(f.emp, step["cpf"], start, end), "identificadores"))
+            ok = f.check(res, f"Trabalhador {step['n']}")
+        except WindowTooLong:
+            step["janela"] = JANELA_MES
+            step.pop("cursor", None)
+            f.log("O eSocial pediu períodos menores: a consulta deste trabalhador segue mês a mês.")
+            return False
+        for e in res["eventos"] if ok else []:
+            if e["id"]:
+                pending[e["id"]] = e["recibo"]
+        if ok and res["ultimo"] and res["total"] > len(res["eventos"]):
+            step["cursor"] = res["ultimo"][:19]  # há mais de 50: próxima página a partir do último devolvido
+            return False
+        step.pop("cursor", None)
+        step["ini"] = (b + timedelta(days=1)).isoformat()
+        return step["ini"] > last.isoformat()
+    ok = f.check(res, what)
+    for e in res["eventos"] if ok else []:
+        if e["id"]:
+            pending[e["id"]] = e["recibo"]
+    if ok and res["ultimo"] and res["total"] > len(res["eventos"]):
+        step["cursor"] = res["ultimo"][:19]
+        return False
+    return True
+
+
+def _download(f: Fetcher, pending: dict) -> None:
+    have = set(f.db.scalars(select(ESocialDownload.event_id).where(ESocialDownload.company_id == f.company.id,
+                                                                   ESocialDownload.event_id.in_(list(pending)))))
+    for i in have:
+        pending.pop(i, None)
+    chunk = list(pending)[:D.MAX_IDS_DOWNLOAD]
+    if not chunk:
+        return
+    res = D.parse_download(f.call("SolicitarDownloadEventosPorId", D.download_por_id(f.emp, chunk), "download"))
+    f.check(res, "Download")
+    got = 0
+    for a in res["arquivos"]:
+        if a["xml"] and a["id"]:
+            store(f.db, f.company, f.user, f.env, "ESOCIAL", a["id"], a["xml"], a["recibo"] or pending.get(a["id"]))
+            got += 1
+        elif a["mensagem"]:
+            f.log(f"Download {a['id'] or ''}: {a['codigo']} - {a['mensagem']}")
+    for i in chunk:  # pedidos uma vez; os que o eSocial não devolveu ficam registrados no log acima
+        pending.pop(i, None)
+    f.job.counts = {**(f.job.counts or {}), "baixados": (f.job.counts or {}).get("baixados", 0) + got}
+    f.log(f"Baixados {got} evento(s); {len(pending)} na fila.", f"Baixando eventos ({len(pending)} na fila)")
+
+
 def run_job(job_id: int) -> None:
-    """Executa a busca (em segundo plano). Cada etapa é gravada para a tela acompanhar."""
+    """Executa (ou continua) a busca em segundo plano, respeitando as regras de acesso do eSocial."""
     from app.db import get_db
 
     gen = get_db()
@@ -269,65 +424,54 @@ def run_job(job_id: int) -> None:
         company = db.get(Company, job.company_id)
         user = db.get(User, job.created_by) if job.created_by else None
         p = job.params
+        st = dict(job.counts or {})
+        if "fila" not in st:
+            st["fila"], st["pendentes"] = _plan(db, company, p), {}
+        job.status, job.counts = "RODANDO", st
+        db.commit()
+        fila: list[dict] = st["fila"]
+        pending: dict = st["pendentes"]
+
+        def save():
+            job.counts = {**(job.counts or {}), "fila": fila, "pendentes": pending}
+            db.commit()
+
         try:
             f = Fetcher(db, company, user, p["ambiente"], job)
-            months = _months(p["inicio"], p["fim"])
-            ids: dict[str, str | None] = {}
-            if p.get("tabelas"):
-                for tp in TABELAS:
-                    f.log(f"Consultando a tabela {tp}...", f"Consultando tabelas ({tp})")
-                    ids.update(f.identifiers("ConsultarIdentificadoresEventosTabela",
-                                             lambda s, tp=tp: D.consulta_tabela(f.emp, tp, s, None if s is None else _now()),
-                                             f"Tabela {tp}"))
-            if p.get("periodicos"):
-                periods = months + sorted({m[:4] for m in months})
-                for per in periods:
-                    for tp in PERIODICOS:
-                        if len(per) == 4 and tp != "S-1200":
-                            continue
-                        f.log(f"Consultando {tp} de {per}...", f"Consultando folhas enviadas ({per})")
-                        ids.update(f.identifiers("ConsultarIdentificadoresEventosEmpregador",
-                                                 lambda s, tp=tp, per=per: D.consulta_empregador(f.emp, tp, per), f"{tp} {per}",
-                                                 paged=False))
-            f.log(f"{len(ids)} evento(s) encontrados nas tabelas e folhas.")
-            f.download(ids)
-            if p.get("trabalhadores"):
-                cpfs = set(p.get("cpfs") or [])
-                for e in db.scalars(select(Employee).where(Employee.company_id == company.id)):
-                    cpfs.add(e.cpf)
-                cpfs |= _cpfs_from_downloads(db, company.id)
-                y0, m0 = map(int, p["inicio"].split("-"))
-                ini = date(y0, m0, 1)
-                y1, m1 = map(int, p["fim"].split("-"))
-                fim = min(date(y1 + (m1 == 12), m1 % 12 + 1, 1) - timedelta(days=1), date.today())
-                for n, cpf in enumerate(sorted(cpfs), 1):
-                    f.log(f"Consultando eventos do trabalhador {n} de {len(cpfs)}...", f"Consultando trabalhadores ({n}/{len(cpfs)})")
-                    tids: dict[str, str | None] = {}
-                    a = ini
-                    while a <= fim:
-                        b = min(date(a.year, 12, 31), fim)
-                        end = datetime(b.year, b.month, b.day, 23, 59, 59)
-                        tids.update(f.identifiers(
-                            "ConsultarIdentificadoresEventosTrabalhador",
-                            lambda s, a=a, end=end, cpf=cpf: D.consulta_trabalhador(f.emp, cpf, s or a, end),
-                            f"Trabalhador {n}"))
-                        a = date(a.year + 1, 1, 1)
-                    f.download(tids)
+            while fila or pending:
+                if pending and (len(pending) >= D.MAX_IDS_DOWNLOAD or not fila or fila[0]["t"] == "cpfs"):
+                    _download(f, pending)
+                elif fila and _run_step(f, fila[0], p["fim"], pending):
+                    fila.pop(0)
+                    novas = (job.counts or {}).get("novas_etapas")
+                    if novas:
+                        fila.extend(novas)
+                        job.counts = {k: v for k, v in job.counts.items() if k != "novas_etapas"}
+                save()
             job.status = "CONCLUIDA"
-            job.progress = f"Concluída: {f.calls} solicitação(ões) ao eSocial."
-        except LimitReached as ex:
-            job.status = "ERRO"
-            job.progress = ("O eSocial limitou as consultas por agora. O que já foi baixado está guardado; "
-                            f"busque de novo mais tarde para continuar. ({ex})")[:300]
+            job.progress = f"Concluída. {(job.counts or {}).get('baixados', 0)} evento(s) baixado(s) no total."
+            job.counts = {k: v for k, v in (job.counts or {}).items() if k not in ("fila", "pendentes", "retomar_em")}
+            job.finished_at = _now()
+        except Pause as ex:
+            save()
+            job.status = "PAUSADA"
+            job.counts = {**(job.counts or {}), "retomar_em": ex.until.astimezone(timezone.utc).isoformat()}
+            restante = len(fila) + (1 if pending else 0)
+            job.progress = (f"{ex.reason} A busca continua sozinha a partir de {_fmt(ex.until)} "
+                            f"(com o sistema aberto). Faltam {restante} etapa(s).")[:300]
+            f_log = [*(job.log or []), {"em": _now().isoformat(timespec="seconds"), "msg": job.progress}]
+            job.log = f_log[-300:]
         except DomainError as ex:
+            save()
             job.status = "ERRO"
             job.progress = ex.message[:300]
+            job.finished_at = _now()
         except Exception as ex:  # noqa: BLE001 - registra e encerra o trabalho sem derrubar o servidor
             db.rollback()
             job = db.get(ESocialImportJob, job_id)
             job.status = "ERRO"
             job.progress = f"Falha inesperada: {type(ex).__name__}"
-        job.finished_at = _now()
+            job.finished_at = _now()
         total = db.scalar(select(ESocialDownload.id).where(ESocialDownload.company_id == job.company_id).limit(1))
         job.counts = {**(job.counts or {}), "tem_eventos": bool(total)}
         db.commit()
@@ -335,9 +479,18 @@ def run_job(job_id: int) -> None:
         gen.close()
 
 
+def _launch(job_id: int) -> None:
+    if get_settings().esocial_import_sync:
+        run_job(job_id)
+    else:
+        threading.Thread(target=run_job, args=(job_id,), daemon=True, name=f"esocial-import-{job_id}").start()
+
+
 def start_job(db: Session, company: Company, user: User, params: dict) -> ESocialImportJob:
-    if db.scalar(select(ESocialImportJob.id).where(ESocialImportJob.company_id == company.id, ESocialImportJob.status == "RODANDO")):
-        raise DomainError("Já há uma busca no eSocial em andamento para esta empresa.", status_code=409)
+    if db.scalar(select(ESocialImportJob.id).where(ESocialImportJob.company_id == company.id,
+                                                   ESocialImportJob.status.in_(["RODANDO", "PAUSADA"]))):
+        raise DomainError("Já há uma busca no eSocial em andamento ou aguardando para esta empresa. "
+                          "Cancele-a antes de começar outra.", status_code=409)
     cfg = es.config_for(db, company)
     cert = db.get(Certificate, cfg.certificate_id) if cfg.certificate_id else None
     if cert is None:
@@ -350,12 +503,58 @@ def start_job(db: Session, company: Company, user: User, params: dict) -> ESocia
     audit(db, user, "esocial.buscar", "company", company.id, company_id=company.id,
           after={k: v for k, v in params.items() if k != "cpfs"} | {"cpfs": len(params.get("cpfs") or [])})
     db.commit()
-    if get_settings().esocial_import_sync:
-        run_job(job.id)
-        db.expire_all()
-    else:
-        threading.Thread(target=run_job, args=(job.id,), daemon=True, name=f"esocial-import-{job.id}").start()
+    _launch(job.id)
+    db.expire_all()
     return db.get(ESocialImportJob, job.id)
+
+
+def cancel_job(db: Session, company: Company, user: User, job_id: int) -> ESocialImportJob:
+    job = db.get(ESocialImportJob, job_id)
+    if job is None or job.company_id != company.id:
+        raise DomainError("Busca não encontrada.", status_code=404)
+    if job.status != "PAUSADA":
+        raise DomainError("Só uma busca aguardando o próximo dia pode ser cancelada.")
+    job.status, job.finished_at = "CANCELADA", _now()
+    job.progress = "Cancelada. O que já foi baixado continua guardado."
+    job.counts = {k: v for k, v in (job.counts or {}).items() if k not in ("fila", "pendentes", "retomar_em")}
+    audit(db, user, "esocial.buscar_cancelar", "company", company.id, company_id=company.id, after={"busca": job.id})
+    db.commit()
+    return job
+
+
+def recover_interrupted_jobs() -> int:
+    """Buscas que estavam rodando quando o sistema foi fechado continuam na próxima verificação."""
+    from app.db import get_db
+
+    gen = get_db()
+    db = next(gen)
+    try:
+        rows = db.scalars(select(ESocialImportJob).where(ESocialImportJob.status == "RODANDO")).all()
+        for j in rows:
+            j.status = "PAUSADA"
+            j.counts = {**(j.counts or {}), "retomar_em": _now().isoformat()}
+            j.progress = "O sistema foi fechado durante a busca; ela continua em instantes."
+        db.commit()
+        return len(rows)
+    finally:
+        gen.close()
+
+
+def resume_due_jobs() -> int:
+    """Continua as buscas pausadas cuja hora chegou (chamado periodicamente pelo servidor)."""
+    from app.db import get_db
+
+    gen = get_db()
+    db = next(gen)
+    try:
+        now = _now()
+        due = [j.id for j in db.scalars(select(ESocialImportJob).where(ESocialImportJob.status == "PAUSADA"))
+               if datetime.fromisoformat((j.counts or {}).get("retomar_em") or now.isoformat()) <= now]
+    finally:
+        gen.close()
+    for job_id in due:
+        run_job(job_id)  # um de cada vez: o eSocial não aceita solicitações paralelas do mesmo empregador
+    return len(due)
 
 
 # ------------------------------------------------------------------ aplicação no sistema

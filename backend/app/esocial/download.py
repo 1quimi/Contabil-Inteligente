@@ -42,7 +42,7 @@ OPERACOES = {
 }
 SVC = {WS_CONSULTA: "ServicoConsultarIdentificadoresEventos", WS_DOWNLOAD: "ServicoSolicitarDownloadEventos"}
 PARSER = etree.XMLParser(resolve_entities=False, no_network=True, huge_tree=False)  # XML de terceiros: sem entidades externas
-MAX_IDS_DOWNLOAD = 10  # eventos por solicitação de download
+MAX_IDS_DOWNLOAD = 50  # eventos por solicitação de download (manual, seção 7.8.12: id 1..50)
 
 # elemento raiz do evento -> tipo
 TIPOS = {

@@ -6,6 +6,7 @@ dos serviços de consulta/download (só a chamada HTTP é substituída), no form
 import io
 import re
 import zipfile
+from datetime import datetime, timedelta
 
 import pytest
 from sqlalchemy import text
@@ -13,7 +14,9 @@ from sqlalchemy.exc import DBAPIError
 
 from app.db import get_engine
 from app.esocial import download as D
+from app.config import get_settings
 from app.services import certificates as certs
+from app.services import esocial_import as imp
 from app.services.certificates import HttpResult
 from tests.conftest import VALID_CNPJ, create_company
 from tests.test_esocial import ESOCIAL_DATA, _company_ready, _config, _employee, _gen, make_pfx, upload
@@ -22,6 +25,22 @@ CNPJ_B = "11444777000161"
 CNPJ_C = "45997418000153"
 RET_ID = "http://www.esocial.gov.br/schema/consulta/identificadores-eventos/retorno/v1_0_0"
 RET_DL = "http://www.esocial.gov.br/schema/download/solicitacao/retorno/v1_0_0"
+
+
+class Clock:
+    def __init__(self):
+        self.now = datetime(2026, 12, 15, 10, 0, tzinfo=imp.BRT)
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """Relógio fixo fora dos dias 1 a 7 (o serviço de download do eSocial não funciona nesses dias)."""
+    c = Clock()
+    monkeypatch.setattr(imp, "_brt_now", c)
+    return c
 
 
 def _source_events(admin, company) -> dict[str, str]:
@@ -95,7 +114,8 @@ class FakeESocial:
             return HttpResult(200, self.ids_resp([i for i, x in self.info.items() if x["tipo"] == tp and x.get("periodo") == per]))
         if action == "ConsultarIdentificadoresEventosTrabalhador":
             cpf = re.search(r"<cpfTrab>(\d{11})</cpfTrab>", req).group(1)
-            return HttpResult(200, self.ids_resp([i for i, x in self.info.items() if x["tipo"].startswith("S-2") and x.get("cpf") == cpf]))
+            # periódicos e não periódicos do trabalhador (manual, seção 7.7.11)
+            return HttpResult(200, self.ids_resp([i for i, x in self.info.items() if x.get("cpf") == cpf]))
         if action == "SolicitarDownloadEventosPorId":
             ids = re.findall(r"<id>(ID\d+)</id>", req)
             assert len(ids) <= D.MAX_IDS_DOWNLOAD
@@ -110,7 +130,7 @@ class FakeESocial:
         raise AssertionError(action)
 
 
-def test_fetch_from_esocial_and_import(admin, company, monkeypatch):
+def test_fetch_from_esocial_and_import(admin, company, monkeypatch, clock):
     source = _retarget(_source_events(admin, company), CNPJ_B)
     b = create_company(admin, cnpj=CNPJ_B, razao_social="Empresa B Ltda")
     data, _ = make_pfx(cnpj=CNPJ_B)
@@ -124,12 +144,15 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch):
     _config(admin, b, cert_id=c["id"], class_trib="", expect=422)
     admin.put(f"/api/companies/{b}", json={"razao_social": "Empresa B Ltda", "cnpj": CNPJ_B, "regime_tributario": "LUCRO_PRESUMIDO"})
     _config(admin, b, cert_id=c["id"])
-    r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-04", "cpfs": ["123"]})
+    r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-03", "cpfs": ["123"]})
     assert r.status_code == 422  # CPF inválido
-    r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-04"})
+    r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-03"})
     assert r.status_code == 202, r.text
     job = r.json()
     assert job["situacao"] == "CONCLUIDA", job
+    # Sem nenhum CPF cadastrado, os trabalhadores são descobertos pelas remunerações do último mês e consultados um a um;
+    # tudo dentro dos 10 acessos diários do eSocial.
+    assert fake.calls[4] == "ConsultarIdentificadoresEventosEmpregador" and len(fake.calls) <= 10
     assert "SolicitarDownloadEventosPorId" in fake.calls and "ConsultarIdentificadoresEventosTrabalhador" in fake.calls
     evs = admin.get(f"{base}/import/events").json()
     assert evs["contagem"].get("BAIXADO") == len(source)
@@ -165,7 +188,8 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch):
     assert itens["001"]["descricao"] == "Salário" and itens["OP010"]["descricao"].startswith("Outros proventos")
     assert float(w["proventos"]) > 3000 and float(w["descontos"]) > 0
 
-    # Reimportar não duplica
+    # Reimportar não duplica (no dia seguinte: os acessos de hoje já foram usados)
+    clock.now += timedelta(days=1)
     r = admin.post(f"{base}/import/fetch", json={"inicio": "2026-03", "fim": "2026-03", "tabelas": False, "trabalhadores": False})
     assert r.json()["situacao"] == "CONCLUIDA"
     assert admin.post(f"{base}/import/apply").json() == {}
@@ -179,21 +203,65 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch):
     assert len(jobs) == 2 and jobs[0]["registro"]
 
 
-def test_limit_message_stops_job(admin, company, monkeypatch):
+def _ready_with_cert(admin, company):
     _company_ready(admin, company)
     data, _ = make_pfx()
     c = upload(admin, data, company_id=company)
     _config(admin, company, cert_id=c["id"])
+    admin.post(f"/api/companies/{company}/employees", json={
+        "registration": "001", "name": "Maria Souza", "cpf": "529.982.247-25", "admission_date": "2025-01-05",
+        "birth_date": "1990-04-10", "job_title": "Analista", "cbo": "252210", "salary": "3000.00"})
+
+
+def test_days_1_to_7_pause_and_resume_automatically(admin, company, monkeypatch, clock):
+    _ready_with_cert(admin, company)
+    fake = FakeESocial({})
+    monkeypatch.setattr(certs.PfxSigner, "post", fake.post)
+    clock.now = datetime(2026, 12, 1, 19, 0, tzinfo=imp.BRT)
+    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-01", "fim": "2026-11"}).json()
+    assert job["situacao"] == "PAUSADA" and "dias 1 e 7" in job["progresso"] and "08/12/2026" in job["progresso"]
+    assert fake.calls == []  # nenhuma solicitação gasta nos dias bloqueados
+    r = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-01", "fim": "2026-11"})
+    assert r.status_code == 409  # uma busca por vez
+    assert imp.resume_due_jobs() == 0  # ainda não chegou a hora
+    clock.now = datetime(2026, 12, 8, 9, 0, tzinfo=imp.BRT)
+    assert imp.resume_due_jobs() == 1
+    job = admin.get(f"/api/companies/{company}/esocial/import/jobs").json()["buscas"][0]
+    assert job["situacao"] == "CONCLUIDA", job
+    assert fake.calls[:4] == ["ConsultarIdentificadoresEventosTabela"] * 4 and "ConsultarIdentificadoresEventosTrabalhador" in fake.calls
+
+
+def test_daily_limit_pauses_until_next_day(admin, company, monkeypatch, clock):
+    _ready_with_cert(admin, company)
+    fake = FakeESocial({})
+    monkeypatch.setattr(certs.PfxSigner, "post", fake.post)
+    monkeypatch.setattr(get_settings(), "esocial_download_daily_limit", 3)
+    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2025-01", "fim": "2026-11"}).json()
+    assert job["situacao"] == "PAUSADA" and "acessos do dia" in job["progresso"] and len(fake.calls) == 3
+    assert job["etapas_restantes"] == 2  # S-1020 e o trabalhador
+    clock.now += timedelta(days=1)
+    imp.resume_due_jobs()
+    job = admin.get(f"/api/companies/{company}/esocial/import/jobs").json()["buscas"][0]
+    assert job["situacao"] == "CONCLUIDA" and len(fake.calls) == 6  # S-1020 + trabalhador em 2025 e em 2026
+
+
+def test_esocial_limit_answer_pauses_and_job_can_be_cancelled(admin, company, monkeypatch):
+    _ready_with_cert(admin, company)
 
     def limited(self, url, body, headers, ca_bundle, timeout=120):
         return HttpResult(200, f'<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><eSocial xmlns="{RET_ID}">'
-                               '<retornoConsultaIdentificadoresEvts><status><cdResposta>401</cdResposta>'
-                               '<descResposta>Limite de solicitações excedido para o dia.</descResposta></status>'
-                               '</retornoConsultaIdentificadoresEvts></eSocial></s:Body></s:Envelope>')
+                               '<retornoConsultaIdentificadoresEvts><status><cdResposta>405</cdResposta>'
+                               '<descResposta>É possível enviar somente 10 solicitações por dia. Seu limite está esgotado.'
+                               '</descResposta></status></retornoConsultaIdentificadoresEvts></eSocial></s:Body></s:Envelope>')
 
     monkeypatch.setattr(certs.PfxSigner, "post", limited)
-    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-01", "fim": "2026-02"}).json()
-    assert job["situacao"] == "ERRO" and "limitou" in job["progresso"]
+    base = f"/api/companies/{company}/esocial/import"
+    job = admin.post(f"{base}/fetch", json={"inicio": "2026-01", "fim": "2026-02"}).json()
+    assert job["situacao"] == "PAUSADA" and "esgotado" in job["progresso"] and "16/12/2026" in job["progresso"]
+    r = admin.post(f"{base}/jobs/{job['id']}/cancel")
+    assert r.status_code == 200 and r.json()["situacao"] == "CANCELADA"
+    assert admin.post(f"{base}/jobs/{job['id']}/cancel").status_code == 422
+    assert admin.post(f"{base}/fetch", json={"inicio": "2026-01", "fim": "2026-02"}).status_code == 202
 
 
 def test_import_xml_files_from_previous_system(admin, company):

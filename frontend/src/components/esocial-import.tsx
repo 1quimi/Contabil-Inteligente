@@ -19,16 +19,17 @@ export function ImportTab({ cid, onImported }: { cid: number; onImported: () => 
   const jobs = useData<any>(() => api(`/companies/${cid}/esocial/import/jobs`), [cid]);
   const evs = useData<any>(() => api(`/companies/${cid}/esocial/import/events`), [cid]);
   const running = jobs.data?.buscas.find((j: any) => j.situacao === "RODANDO");
+  const waiting = jobs.data?.buscas.find((j: any) => j.situacao === "PAUSADA");
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [view, setView] = useState<any | null>(null);
 
   useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => { jobs.refresh(); evs.refresh(); }, 3000);
+    if (!running && !waiting) return;
+    const t = setInterval(() => { jobs.refresh(); evs.refresh(); }, running ? 3000 : 60000);
     return () => clearInterval(t);
-  }, [running?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [running?.id, waiting?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function apply() {
     setErr(null); setMsg(null); setBusy(true);
@@ -46,10 +47,10 @@ export function ImportTab({ cid, onImported }: { cid: number; onImported: () => 
       {msg && <Alert tone="green">{msg}</Alert>}
       {err && <Alert>{err}</Alert>}
       <div className="grid gap-4 lg:grid-cols-2">
-        {can("esocial.enviar") && <Fetch cid={cid} running={running} onStarted={() => { jobs.refresh(); evs.refresh(); }} />}
+        {can("esocial.enviar") && <Fetch cid={cid} running={running || waiting} onStarted={() => { jobs.refresh(); evs.refresh(); }} />}
         {can("esocial.gerar") && <Files cid={cid} onDone={(m) => { setMsg(m); evs.refresh(); }} />}
       </div>
-      {jobs.data?.buscas.length > 0 && <Jobs jobs={jobs.data.buscas} />}
+      {jobs.data?.buscas.length > 0 && <Jobs cid={cid} jobs={jobs.data.buscas} canCancel={can("esocial.enviar")} onChange={() => jobs.refresh()} />}
       <Payrolls cid={cid} onOpen={setView} key={evs.data?.contagem?.IMPORTADO || 0} />
       <Card title="Eventos encontrados" actions={<div className="flex items-center gap-2">
         <Button variant="secondary" onClick={() => evs.refresh()}><RefreshCw size={16} /> Atualizar</Button>
@@ -86,17 +87,17 @@ export function ImportTab({ cid, onImported }: { cid: number; onImported: () => 
 function Fetch({ cid, running, onStarted }: { cid: number; running: any; onStarted: () => void }) {
   const now = new Date();
   const [f, setF] = useState({ ambiente: "1", inicio: ym(new Date(now.getFullYear() - 1, now.getMonth(), 1)), fim: ym(now),
-    tabelas: true, periodicos: true, trabalhadores: true, cpfs: "" });
+    tabelas: true, trabalhadores: true, cpfs: "" });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function go() {
     setErr(null); setBusy(true);
     try {
-      await api(`/companies/${cid}/esocial/import/fetch`, { body: { ...f, ambiente: Number(f.ambiente), cpfs: f.cpfs.split(/[\s,;]+/).filter(Boolean) } });
+      await api(`/companies/${cid}/esocial/import/fetch`, { body: { ...f, periodicos: f.trabalhadores, ambiente: Number(f.ambiente), cpfs: f.cpfs.split(/[\s,;]+/).filter(Boolean) } });
       onStarted();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
-  const chk = (k: "tabelas" | "periodicos" | "trabalhadores", l: string) => (
+  const chk = (k: "tabelas" | "trabalhadores", l: string) => (
     <label className="flex items-center gap-2"><input type="checkbox" checked={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.checked })} /> {l}</label>
   );
   return (
@@ -110,12 +111,13 @@ function Fetch({ cid, running, onStarted }: { cid: number; running: any; onStart
           <Field label="Até (AAAA-MM)"><Input value={f.fim} onChange={(e) => setF({ ...f, fim: e.target.value })} /></Field>
         </div>
         <div className="flex flex-wrap gap-4">
-          {chk("tabelas", "Tabelas (empregador, rubricas, lotação)")}{chk("periodicos", "Folhas enviadas (S-1200/S-1210)")}{chk("trabalhadores", "Admissões, alterações, afastamentos e desligamentos")}
+          {chk("tabelas", "Tabelas (empregador, rubricas, lotação)")}{chk("trabalhadores", "Funcionários: admissões, alterações, afastamentos, desligamentos, folhas e pagamentos")}
         </div>
-        {f.trabalhadores && <Field label="CPFs de outros trabalhadores (opcional)" hint="Os CPFs já cadastrados e os que aparecem nas folhas baixadas são consultados automaticamente. Informe aqui ex-funcionários que não estejam em nenhum dos dois.">
+        {f.trabalhadores && <Field label="CPFs de outros trabalhadores (opcional)" hint="O eSocial só devolve eventos de funcionário pelo CPF. Os CPFs já cadastrados são consultados sozinhos; sem nenhum, o sistema procura os funcionários pela folha do último mês. Informe aqui quem não estiver nessa folha (por exemplo, ex-funcionários).">
           <Textarea rows={2} value={f.cpfs} onChange={(e) => setF({ ...f, cpfs: e.target.value })} placeholder="Um por linha" /></Field>}
-        <p className="text-xs text-slate-500">O eSocial limita a quantidade de consultas por dia. Se o limite for atingido, o que já foi baixado fica guardado e a busca pode ser repetida depois, sem duplicar nada.</p>
-        <div className="flex justify-end"><Button disabled={!!running} loading={busy} onClick={go}><Download size={16} /> {running ? "Busca em andamento" : "Buscar"}</Button></div>
+        <p className="text-xs text-slate-500">Regras do eSocial: o download não funciona do dia 1 ao dia 7 de cada mês e cada empresa tem 10 acessos por dia.
+          A busca respeita isso sozinha: usa os acessos do dia, pausa e continua no próximo dia permitido, com o sistema aberto. Nada é duplicado.</p>
+        <div className="flex justify-end"><Button disabled={!!running} loading={busy} onClick={go}><Download size={16} /> {running ? (running.situacao === "PAUSADA" ? "Busca aguardando" : "Busca em andamento") : "Buscar"}</Button></div>
       </div>
     </Card>
   );
@@ -151,13 +153,31 @@ function Files({ cid, onDone }: { cid: number; onDone: (m: string) => void }) {
   );
 }
 
-function Jobs({ jobs }: { jobs: any[] }) {
+const JOB: Record<string, [string, "gray" | "green" | "red" | "amber" | "blue"]> = {
+  RODANDO: ["Em andamento", "amber"], PAUSADA: ["Aguardando o próximo dia", "blue"], CONCLUIDA: ["Concluída", "green"],
+  CANCELADA: ["Cancelada", "gray"], ERRO: ["Interrompida", "red"],
+};
+
+function Jobs({ cid, jobs, canCancel, onChange }: { cid: number; jobs: any[]; canCancel: boolean; onChange: () => void }) {
   const [open, setOpen] = useState<any | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const j = jobs[0];
+  const [label, tone] = JOB[j.situacao] || [j.situacao, "gray"];
+  async function cancel() {
+    if (!window.confirm("Cancelar esta busca? O que já foi baixado continua guardado.")) return;
+    setErr(null); setBusy(true);
+    try { await api(`/companies/${cid}/esocial/import/jobs/${j.id}/cancel`, { method: "POST" }); onChange(); }
+    catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
   return (
-    <Card title="Última busca no eSocial" actions={<button className="text-sm text-navy-700 hover:underline" onClick={() => setOpen(j)}>Ver registro</button>}>
+    <Card title="Última busca no eSocial" actions={<div className="flex items-center gap-3">
+      {canCancel && j.situacao === "PAUSADA" && <Button variant="secondary" loading={busy} onClick={cancel}>Cancelar busca</Button>}
+      <button className="text-sm text-navy-700 hover:underline" onClick={() => setOpen(j)}>Ver registro</button>
+    </div>}>
+      {err && <Alert>{err}</Alert>}
       <div className="flex flex-wrap items-center gap-2 text-sm">
-        <Badge tone={j.situacao === "CONCLUIDA" ? "green" : j.situacao === "RODANDO" ? "amber" : "red"}>{j.situacao === "RODANDO" ? "Em andamento" : j.situacao === "CONCLUIDA" ? "Concluída" : "Interrompida"}</Badge>
+        <Badge tone={tone}>{label}</Badge>
         <span>{j.progresso}</span><span className="text-xs text-slate-500">iniciada em {dateTime(j.iniciada_em)}</span>
       </div>
       {open && (

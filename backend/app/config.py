@@ -25,6 +25,7 @@ class Settings(BaseSettings):
     esocial_poll_seconds: int = 120
     # Importação do eSocial: busca executada na própria requisição (só para testes) em vez de segundo plano.
     esocial_import_sync: bool = False
+    esocial_download_daily_limit: int = 10  # acessos por dia por empregador (manual do eSocial, 7.7.7)
     pfx_max_bytes: int = 64 * 1024
 
 
