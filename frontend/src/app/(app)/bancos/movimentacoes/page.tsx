@@ -25,7 +25,7 @@ export default function Page() {
 function Movimentacoes({ cid }: { cid: number }) {
   const { can } = useApp();
   const sp = useSearchParams();
-  const [f, setF] = useState({ bank_account_id: "", status: "PENDENTE", level: "", q: "", import_id: sp.get("import") || "" });
+  const [f, setF] = useState({ bank_account_id: "", status: sp.get("status") ?? "", level: "", q: "", import_id: sp.get("import") || "" });
   const list = useData<any>(() => api(`/companies/${cid}/bank-transactions`, { query: f }), [cid, f]);
   const banks = useData<any[]>(() => api(`/companies/${cid}/bank-accounts`), [cid]);
   const accounts = useData<any[]>(() => api(`/companies/${cid}/accounts`), [cid]);
@@ -33,6 +33,8 @@ function Movimentacoes({ cid }: { cid: number }) {
   const [classify, setClassify] = useState<any | null>(null);
   const [ignore, setIgnore] = useState<any | null>(null);
   const [settleTx, setSettleTx] = useState<any | null>(null);
+  const [editTx, setEditTx] = useState<any | null>(null);
+  const [undoTx, setUndoTx] = useState<any | null>(null);
   const [msg, setMsg] = useState<{ tone: "red" | "green"; text: string } | null>(null);
   const set = (k: string) => (e: any) => { setSel(new Set()); setF({ ...f, [k]: e.target.value }); };
   const canClassify = can("banco.classificar");
@@ -86,6 +88,12 @@ function Movimentacoes({ cid }: { cid: number }) {
                       {s.natureza && <div className="text-xs font-medium text-slate-700">{NATURES[s.natureza]}</div>}
                       {s.codigo && <div className="text-xs">{s.codigo} - {s.conta}</div>}
                       {s.motivo && <div className="text-xs text-slate-500">{s.motivo}</div>}
+                      {t.contabilizacao && (
+                        <div className="rounded bg-green-50 px-2 py-1 text-xs text-green-900">
+                          {t.status === "CONCILIADO" ? "Conciliado com" : "Lançado em"} lançamento nº {t.contabilizacao.numero}
+                          {t.contabilizacao.codigo && <div className="font-medium">{t.contabilizacao.codigo} - {t.contabilizacao.conta}</div>}
+                        </div>
+                      )}
                     </div>
                   </td>
                   <td className={td}><Badge tone={STATUS[t.status][1]}>{STATUS[t.status][0]}</Badge>{t.motivo_ignorado && <div className="mt-1 text-xs text-slate-500">{t.motivo_ignorado}</div>}</td>
@@ -98,6 +106,13 @@ function Movimentacoes({ cid }: { cid: number }) {
                         <button className="text-slate-500 hover:underline" onClick={() => setIgnore(t)}>Desconsiderar</button>
                       </div>
                     )}
+                    {canClassify && t.status === "CONTABILIZADO" && (
+                      <div className="flex flex-col items-end gap-1">
+                        {t.contabilizacao?.editavel && <button className="text-navy-700 hover:underline" onClick={() => setEditTx(t)}>Editar</button>}
+                        <button className="text-slate-500 hover:underline" onClick={() => setUndoTx(t)}>Desfazer</button>
+                      </div>
+                    )}
+                    {t.status === "CONCILIADO" && can("banco.conciliar") && <button className="text-slate-500 hover:underline" onClick={() => run(async () => { await api(`/companies/${cid}/reconciliations/by-transaction/${t.id}`, { method: "DELETE" }); return "Conciliação desfeita. A movimentação voltou para pendente."; })}>Desfazer conciliação</button>}
                     {canClassify && t.status === "IGNORADO" && <button className="text-navy-700 hover:underline" onClick={() => run(async () => { await api(`/companies/${cid}/bank-transactions/${t.id}/restore`, { method: "POST" }); return "Movimentação restaurada."; })}>Restaurar</button>}
                   </td>
                 </tr>);
@@ -108,6 +123,10 @@ function Movimentacoes({ cid }: { cid: number }) {
       </Card>
       {classify && accounts.data && <Classificar cid={cid} tx={classify} accounts={accounts.data} canRules={can("banco.regras")} onClose={() => setClassify(null)}
         onDone={(t: string) => { setClassify(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
+      {editTx && accounts.data && <Classificar cid={cid} tx={editTx} edit accounts={accounts.data} canRules={false} onClose={() => setEditTx(null)}
+        onDone={(t: string) => { setEditTx(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
+      {undoTx && <Desfazer cid={cid} tx={undoTx} onClose={() => setUndoTx(null)}
+        onDone={(t: string) => { setUndoTx(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
       {settleTx && <SettleFromTxModal cid={cid} tx={settleTx} onClose={() => setSettleTx(null)}
         onDone={(t: string) => { setSettleTx(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
       {ignore && <Ignorar cid={cid} tx={ignore} onClose={() => setIgnore(null)} onDone={() => { setIgnore(null); list.refresh(); }} />}
@@ -115,15 +134,24 @@ function Movimentacoes({ cid }: { cid: number }) {
   );
 }
 
-function Classificar({ cid, tx, accounts, canRules, onClose, onDone }: any) {
+function Classificar({ cid, tx, accounts, canRules, edit, onClose, onDone }: any) {
   const ccs = useData<any[]>(() => api(`/companies/${cid}/cost-centers`), [cid]);
   const s = tx.sugestao;
-  const [f, setF] = useState<any>({ account_id: s.account_id, cost_center_id: s.centro_custo_id || "", history: "", criar_regra: false, regra_automatica: false, padrao: "" });
+  const cur = edit ? tx.contabilizacao : null;
+  const [f, setF] = useState<any>(cur
+    ? { account_id: cur.account_id, cost_center_id: cur.centro_custo_id || "", history: cur.historico || "", criar_regra: false, regra_automatica: false, padrao: "", reason: "" }
+    : { account_id: s.account_id, cost_center_id: s.centro_custo_id || "", history: "", criar_regra: false, regra_automatica: false, padrao: "", reason: "" });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   async function save() {
     setErr(null); setBusy(true);
     try {
+      if (edit) {
+        const r = await api(`/companies/${cid}/bank-transactions/${tx.id}/edit`, { body: {
+          account_id: f.account_id, cost_center_id: f.cost_center_id ? Number(f.cost_center_id) : null, history: f.history || null, reason: f.reason || null } });
+        onDone(`Lançamento nº ${cur.numero} estornado e substituído pelo lançamento nº ${r.lancamento_numero}.`);
+        return;
+      }
       const r = await api(`/companies/${cid}/bank-transactions/${tx.id}/approve`, { body: {
         account_id: f.account_id, cost_center_id: f.cost_center_id ? Number(f.cost_center_id) : null, history: f.history || null,
         nature: f.account_id === s.account_id ? s.natureza : null, criar_regra: f.criar_regra, regra_automatica: f.regra_automatica, padrao: f.padrao || null } });
@@ -131,17 +159,19 @@ function Classificar({ cid, tx, accounts, canRules, onClose, onDone }: any) {
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
   return (
-    <Modal open onClose={onClose} title="Classificar movimentação" wide>
+    <Modal open onClose={onClose} title={edit ? "Editar movimentação contabilizada" : "Classificar movimentação"} wide>
       <div className="space-y-3">
         {err && <Alert>{err}</Alert>}
         <div className="rounded-lg bg-slate-50 p-3 text-sm"><div className="font-medium">{tx.descricao}</div><div>{date(tx.data)} · <Money value={tx.valor} signed /></div></div>
+        {edit && <Alert tone="amber">Data e valor vêm do extrato do banco e não mudam. Ao salvar, o lançamento nº {cur.numero} é estornado (fica registrado no Diário) e um novo lançamento é gerado com a conta, o centro de custo e o histórico abaixo.</Alert>}
         <Alert tone="blue">Transferências entre contas próprias, empréstimos, aportes, aplicações e estornos não são receita nem despesa: escolha a conta patrimonial correspondente (ex.: Numerário em trânsito, Empréstimos, Capital, Aplicações).</Alert>
         <Field label={Number(tx.valor) > 0 ? "Contrapartida (conta creditada)" : "Contrapartida (conta debitada)"}><AccountSelect accounts={accounts} value={f.account_id} onChange={(v) => setF({ ...f, account_id: v })} /></Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Centro de custo"><Select value={f.cost_center_id} onChange={(e) => setF({ ...f, cost_center_id: e.target.value })}><option value="">Nenhum</option>{ccs.data?.filter((c) => c.ativo).map((c) => <option key={c.id} value={c.id}>{c.codigo} - {c.nome}</option>)}</Select></Field>
           <Field label="Histórico (opcional)"><Input value={f.history} onChange={(e) => setF({ ...f, history: e.target.value })} placeholder="Padrão: descrição do extrato" /></Field>
         </div>
-        <div className="rounded-lg border border-slate-200 p-3">
+        {edit && <Field label="Motivo da correção (opcional)" hint="Vai no histórico do estorno. Em branco: correção da classificação da movimentação bancária."><Input value={f.reason} onChange={(e) => setF({ ...f, reason: e.target.value })} /></Field>}
+        {!edit && <div className="rounded-lg border border-slate-200 p-3">
           <label className="flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={f.criar_regra} onChange={(e) => setF({ ...f, criar_regra: e.target.checked })} /> Ensinar: criar regra para movimentações semelhantes</label>
           {f.criar_regra && (
             <div className="mt-2 space-y-2">
@@ -150,8 +180,8 @@ function Classificar({ cid, tx, accounts, canRules, onClose, onDone }: any) {
             </div>
           )}
           {!f.criar_regra && <p className="mt-1 text-xs text-slate-500">Mesmo sem regra, o sistema memoriza esta escolha e passa a sugerir a mesma conta (confiança média).</p>}
-        </div>
-        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save} loading={busy} disabled={!f.account_id}>Contabilizar</Button></div>
+        </div>}
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save} loading={busy} disabled={!f.account_id}>{edit ? "Salvar correção" : "Contabilizar"}</Button></div>
       </div>
     </Modal>
   );
@@ -170,6 +200,30 @@ function Ignorar({ cid, tx, onClose, onDone }: any) {
         <p className="text-sm text-slate-600">Use apenas para registros que não devem gerar lançamento (ex.: duplicidade enviada pelo banco). O motivo fica registrado e a ação pode ser desfeita.</p>
         <Field label="Motivo"><Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save} disabled={reason.trim().length < 5}>Desconsiderar</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+function Desfazer({ cid, tx, onClose, onDone }: any) {
+  const [reason, setReason] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function save() {
+    setErr(null); setBusy(true);
+    try {
+      const r = await api(`/companies/${cid}/bank-transactions/${tx.id}/undo`, { body: { reason } });
+      onDone(`Lançamento estornado (estorno nº ${r.estorno_numero}). A movimentação voltou para pendente.`);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title="Desfazer contabilização">
+      <div className="space-y-3">
+        {err && <Alert>{err}</Alert>}
+        <div className="rounded-lg bg-slate-50 p-3 text-sm"><div className="font-medium">{tx.descricao}</div><div>{date(tx.data)} · <Money value={tx.valor} signed /></div></div>
+        <p className="text-sm text-slate-600">O lançamento nº {tx.contabilizacao?.numero} será estornado (os dois ficam registrados no Diário) e a movimentação volta para pendente, para ser classificada de novo, conciliada ou desconsiderada.</p>
+        <Field label="Motivo"><Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button variant="danger" onClick={save} loading={busy} disabled={reason.trim().length < 5}>Desfazer</Button></div>
       </div>
     </Modal>
   );

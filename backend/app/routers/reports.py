@@ -50,6 +50,11 @@ def journal(start: date, end: date, ctx: CompanyCtx = Depends(require("relatorio
     return reports.journal_book(ctx.db, ctx.company_id, start, end)
 
 
+@router.get(P + "/journal/pending-bank")
+def journal_pending_bank(start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return reports.journal_pending_bank(ctx.db, ctx.company_id, start, end)
+
+
 @router.get(P + "/ledger/{account_id}")
 def ledger_(account_id: int, start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
     return reports.general_ledger(ctx.db, ctx.company_id, account_id, start, end)
@@ -225,6 +230,16 @@ def put_notes(year: int, body: NotesIn, ctx: CompanyCtx = Depends(require("relat
 
 # ------------------------------------------------------------------ exportação PDF / Excel / CSV
 
+# Demonstrações e livros que levam as assinaturas do representante legal e do contador (CRC).
+SIGNED = {"balance-sheet", "income-statement", "cash-flow-statement", "equity-statement", "retained-earnings", "notes",
+          "journal", "trial-balance"}
+
+
+@router.get(P + "/signatures")
+def report_signatures(ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return export.signatures(ctx.company)
+
+
 def _req(v, name):
     if v is None:
         raise DomainError(f"Parâmetro obrigatório: {name}.")
@@ -261,6 +276,8 @@ def export_report(name: str, format: str = "pdf", start: date | None = None, end
             raise DomainError("Nenhuma nota explicativa redigida para este exercício.")
     else:
         raise DomainError("Relatório não encontrado.", status_code=404)
+    if name in SIGNED:
+        t.signatures = export.signature_pairs(ctx.company)
     data, mime, ext = export.render(t, format)
     audit(db, ctx.user, "relatorio.exportar", "report", None, company_id=cid, after={"relatorio": name, "formato": format})
     db.commit()

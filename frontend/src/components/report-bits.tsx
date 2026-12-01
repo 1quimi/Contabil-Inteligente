@@ -1,5 +1,8 @@
 "use client";
 import { FileDown, Printer } from "lucide-react";
+import Link from "next/link";
+import { api } from "@/lib/api";
+import { useApp, useData } from "./app-context";
 import { Button, Field, Input } from "./ui";
 
 export function PeriodFilter({ start, end, onChange }: { start: string; end: string; onChange: (s: string, e: string) => void }) {
@@ -39,6 +42,32 @@ export function ExportButtons({ cid, name, query, disabled }: { cid: number; nam
       <a className={cls} href={href("pdf")} download><FileDown size={16} /> PDF</a>
       <a className={cls} href={href("xlsx")} download><FileDown size={16} /> Excel</a>
       <a className={cls} href={href("csv")} download><FileDown size={16} /> CSV</a>
+    </div>
+  );
+}
+
+/** Assinaturas do representante legal e do contador (com CRC), conforme o cadastro da empresa. */
+export function Signatures({ cid }: { cid: number }) {
+  const { can } = useApp();
+  const { data } = useData<{ nome: string | null; cargo: string; faltando: boolean }[]>(() => api(`/companies/${cid}/reports/signatures`), [cid]);
+  if (!data) return null;
+  return (
+    <div className="mt-12 break-inside-avoid">
+      <div className="grid grid-cols-2 gap-8">
+        {data.map((s, i) => (
+          <div key={i} className="text-center text-sm">
+            <div className="mx-auto mb-1 w-full max-w-64 border-t border-slate-700" />
+            <div className="min-h-5 font-semibold">{s.nome || "\u00a0"}</div>
+            <div className="text-slate-600">{s.cargo}</div>
+          </div>
+        ))}
+      </div>
+      {data.some((s) => s.faltando) && (
+        <p className="mt-3 text-center text-xs text-amber-700 print:hidden">
+          Para sair impresso, cadastre o representante legal, o contador e o CRC
+          {can("empresa.editar") ? <> em <Link className="underline" href={`/empresas/${cid}`}>dados da empresa</Link>.</> : " nos dados da empresa."}
+        </p>
+      )}
     </div>
   );
 }

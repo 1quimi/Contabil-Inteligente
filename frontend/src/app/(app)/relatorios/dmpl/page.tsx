@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { ExportButtons, PeriodFilter, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { ExportButtons, PeriodFilter, PrintButton, ReportTitle, yearStart, Signatures } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Card, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -52,6 +52,7 @@ function Dmpl({ cid }: { cid: number }) {
           </>
         )}
       </Card>
+      <Card className="mt-4"><Signatures cid={cid} /></Card>
     </div>
   );
 }

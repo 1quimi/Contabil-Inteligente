@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { PeriodFilter, ExportButtons, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { PeriodFilter, ExportButtons, PrintButton, ReportTitle, yearStart, Signatures } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Card, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -39,6 +39,7 @@ function Balancete({ cid }: { cid: number }) {
               </tr>))}</tbody>
             <tfoot><tr className="font-semibold"><td className={td} colSpan={3}>Totais do período</td><td className={td + " num text-right"}>{amount(data.total_debitos)}</td><td className={td + " num text-right"}>{amount(data.total_creditos)}</td><td className={td}></td></tr></tfoot>
           </Table>
+          <Signatures cid={cid} />
         </Card>
       )}
     </div>
