@@ -272,6 +272,7 @@ def read_event(xml: str) -> dict:
             salario=dec(txt(ct, "vrSalFx")) if ct is not None else None, und_salario=txt(ct, "undSalFixo") if ct is not None else None,
             tp_contr=txt(ev, "tpContr"), dt_term=d(txt(ev, "dtTerm")), qtd_hrs_sem=dec(txt(ev, "qtdHrsSem")),
             tp_jornada=txt(ev, "tpJornada"), dsc_jorn=txt(ev, "dscJorn"), email=txt(ev, "emailPrinc"), telefone=txt(ev, "fonePrinc"),
+            cnpj_sindicato=txt(ev, "cnpjSindCategProf"), data_base=txt(ev, "dtBase"),
             endereco={"logradouro": txt(end, "dscLograd"), "numero": txt(end, "nrLograd"), "complemento": txt(end, "complemento"),
                       "bairro": txt(end, "bairro"), "cep": txt(end, "cep"), "cod_municipio": txt(end, "codMunic"),
                       "uf": txt(end, "uf")} if end is not None else {},
@@ -283,7 +284,8 @@ def read_event(xml: str) -> dict:
         r.update(cpf=txt(ev, "cpfTrab"), matricula=txt(ev, "matricula"), data=d(txt(ev, "dtAlteracao")),
                  cargo=txt(ct, "nmCargo") if ct is not None else None, cbo=txt(ct, "CBOCargo") if ct is not None else None,
                  salario=dec(txt(ct, "vrSalFx")) if ct is not None else None, und_salario=txt(ct, "undSalFixo") if ct is not None else None,
-                 qtd_hrs_sem=dec(txt(ev, "qtdHrsSem")), descricao=txt(ev, "dscAlt"))
+                 qtd_hrs_sem=dec(txt(ev, "qtdHrsSem")), descricao=txt(ev, "dscAlt"),
+                 cnpj_sindicato=txt(ev, "cnpjSindCategProf"), data_base=txt(ev, "dtBase"))
     elif tipo == "S-2230":
         r.update(cpf=txt(ev, "cpfTrab"), matricula=txt(ev, "matricula"), inicio=d(txt(ev, "dtIniAfast")),
                  motivo=txt(ev, "codMotAfast"), fim=d(txt(ev, "dtTermAfast")), observacao=txt(ev, "observacao"))

@@ -8,7 +8,7 @@ from app.models import Certificate, Employee, ESocialBatch, ESocialDownload, ESo
 from app.services import certificates as certs
 from app.services import esocial as svc
 from app.services import esocial_import as imp
-from app.services.common import DomainError, audit, only_digits, valid_cpf
+from app.services.common import DomainError, audit, only_digits, valid_cnpj, valid_cpf
 
 router = APIRouter(tags=["eSocial"])
 P = "/api/companies/{company_id}/esocial"
@@ -54,7 +54,7 @@ class ConfigIn(BaseModel):
     ind_opt_reg_eletron: int = Field(1, ge=0, le=1)
     fpas: str = Field(pattern=r"^\d{3}$")
     cod_tercs: str = Field(pattern=r"^\d{4}$")
-    cnpj_sindicato: str
+    cnpj_sindicato: str = ""
     data_base: int | None = Field(None, ge=1, le=12)
     start_period: str = Field(pattern=r"^\d{4}-(0[1-9]|1[0-2])$")
     ind_simples: int | None = Field(None, ge=1, le=3)
@@ -72,9 +72,11 @@ def put_config(body: ConfigIn, ctx: CompanyCtx = Depends(require("esocial.enviar
             raise DomainError("Certificado não encontrado.", status_code=404)
         if cert.company_id not in (None, ctx.company_id):
             raise DomainError("Este certificado pertence a outra empresa.")
-    sind = only_digits(body.cnpj_sindicato)
-    if len(sind) != 14:
-        raise DomainError("CNPJ do sindicato deve ter 14 dígitos.")
+    # Opcional aqui: só a admissão (S-2200) e a alteração contratual (S-2206) precisam dele, e pode vir do funcionário
+    # ou ser preenchido pela importação dos eventos já enviados ao eSocial.
+    sind = only_digits(body.cnpj_sindicato) or None
+    if sind and not valid_cnpj(sind):
+        raise DomainError("CNPJ do sindicato inválido (confira os 14 dígitos).")
     before = {"ambiente": cfg.environment, "certificado": cfg.certificate_id}
     cfg.environment, cfg.certificate_id = body.environment, body.certificate_id
     cfg.class_trib, cfg.ind_des_folha, cfg.ind_opt_reg_eletron = body.class_trib, body.ind_des_folha, body.ind_opt_reg_eletron
@@ -97,7 +99,7 @@ def put_employee_data(emp_id: int, body: dict, ctx: CompanyCtx = Depends(require
     e.esocial = svc.clean_employee_data(body)
     audit(ctx.db, ctx.user, "funcionario.esocial", "employee", e.id, company_id=ctx.company_id, after={"campos": sorted(e.esocial)})
     ctx.db.commit()
-    return {"esocial": e.esocial, "pendencias": svc.employee_problems(e)}
+    return {"esocial": e.esocial, "pendencias": svc.employee_problems(e, svc.config_for(ctx.db, ctx.company))}
 
 
 # ------------------------------------------------------------------ eventos

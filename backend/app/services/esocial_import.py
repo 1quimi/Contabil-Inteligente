@@ -42,7 +42,7 @@ from app.models import (
 from app.security import blind_index
 from app.services import certificates as certs
 from app.services import esocial as es
-from app.services.common import DomainError, audit, only_digits, valid_cpf
+from app.services.common import DomainError, audit, only_digits, valid_cnpj, valid_cpf
 from app.services.employees import add_event
 
 ORDEM = ["S-1000", "S-1005", "S-1020", "S-1010", "S-2200", "S-2206", "S-2230", "S-2299", "S-1200", "S-1210", "S-1299"]
@@ -393,7 +393,7 @@ def _esocial_fields(info: dict) -> dict:
     raw = {"sexo": info.get("sexo"), "raca_cor": info.get("raca_cor"), "est_civ": info.get("est_civ"),
            "grau_instr": info.get("grau_instr"), "pais_nascto": info.get("pais_nascto"), "pais_nac": info.get("pais_nac"),
            "telefone": info.get("telefone"), "tp_jornada": info.get("tp_jornada"), "dsc_jorn": info.get("dsc_jorn"),
-           "cod_categ": info.get("cod_categ"), **(info.get("endereco") or {})}
+           "cod_categ": info.get("cod_categ"), "cnpj_sindicato": info.get("cnpj_sindicato"), **(info.get("endereco") or {})}
     out = {}
     for k, v in raw.items():  # campo a campo: um valor fora do padrão não impede os demais
         try:
@@ -412,7 +412,18 @@ def _registration(db: Session, company: Company, wanted: str | None, cpf: str) -
     return reg
 
 
+def _fill_union(cfg, info: dict) -> None:
+    """Sindicato e data-base da categoria vêm das admissões/alterações já enviadas, se a configuração não os tiver."""
+    sind = only_digits(info.get("cnpj_sindicato"))
+    if not cfg.cnpj_sindicato and sind and valid_cnpj(sind):
+        cfg.cnpj_sindicato = sind
+    base = info.get("data_base") or ""
+    if not cfg.data_base and base.isdigit() and 1 <= int(base) <= 12:
+        cfg.data_base = int(base)
+
+
 def _apply_admission(db, company, user, dl, info) -> str:
+    _fill_union(es.config_for(db, company), info)
     cpf = only_digits(info.get("cpf"))
     if not valid_cpf(cpf):
         raise DomainError("CPF do trabalhador inválido no evento.")
@@ -516,6 +527,7 @@ def apply_one(db: Session, company: Company, user: User, dl: ESocialDownload) ->
         return _apply_admission(db, company, user, dl, info)
     if t == "S-2206":
         emp = _need_emp(db, company, info)
+        _fill_union(cfg, info)
         when = info.get("data") or date.today()
         sal = _monthly(info.get("salario"), info.get("und_salario"), info.get("qtd_hrs_sem")) if info.get("salario") else None
         kind = "SALARIO" if sal is not None and sal != emp.salary else "CARGO"

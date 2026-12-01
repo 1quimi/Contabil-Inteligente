@@ -221,6 +221,8 @@ def test_import_xml_files_from_previous_system(admin, company):
     assert r.json()["novos"] == 0  # o mesmo Id não entra duas vezes
     assert admin.post(f"/api/companies/{z}/esocial/import/apply").json()["importados"] == len(retarget)
     assert admin.get(f"/api/companies/{z}/employees").json()[0]["nome"] == "Maria Souza"
+    cfg = admin.get(f"/api/companies/{z}/esocial/config").json()  # sindicato e data-base vieram da admissão enviada
+    assert cfg["cnpj_sindicato"] == "33000167000101" and cfg["data_base"] == 5
 
 
 def test_other_employer_events_are_ignored(admin, company):

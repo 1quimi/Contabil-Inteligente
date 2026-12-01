@@ -40,7 +40,7 @@ from app.models import (
     WorkerKind,
 )
 from app.services import certificates as certs
-from app.services.common import DomainError, audit, only_digits
+from app.services.common import DomainError, audit, only_digits, valid_cnpj
 from app.services.payroll_calc import notice_days
 
 URLS = {
@@ -100,8 +100,6 @@ def config_problems(db: Session, company: Company, cfg: ESocialConfig) -> list[s
         p.append("Classificação tributária (Tabela 08) não informada.")
     if not cfg.fpas or not cfg.cod_tercs:
         p.append("FPAS e código de terceiros (Tabela 04) não informados.")
-    if not cfg.cnpj_sindicato:
-        p.append("CNPJ do sindicato da categoria não informado.")
     if not cfg.start_period:
         p.append("Mês de início das informações no eSocial não informado.")
     if not company.cnae_principal:
@@ -114,13 +112,18 @@ def config_problems(db: Session, company: Company, cfg: ESocialConfig) -> list[s
     return p
 
 
-def employee_problems(e: Employee) -> list[str]:
+SIND_PROBLEM = "CNPJ do sindicato da categoria (no cadastro do funcionário ou na configuração do eSocial; se a empresa já enviou admissões, a importação do eSocial preenche sozinho)"
+
+
+def employee_problems(e: Employee, cfg: ESocialConfig | None = None) -> list[str]:
     d = e.esocial or {}
     p = []
     if e.kind == WorkerKind.SOCIO:
         if not e.birth_date:
             p.append("data de nascimento")
         return p
+    if not d.get("cnpj_sindicato") and not (cfg and cfg.cnpj_sindicato):
+        p.append(SIND_PROBLEM)
     for k, label in (("sexo", "sexo"), ("raca_cor", "raça/cor"), ("grau_instr", "grau de instrução"), ("logradouro", "logradouro"),
                      ("cep", "CEP"), ("cod_municipio", "código IBGE do município"), ("uf", "UF"), ("dsc_jorn", "descrição da jornada")):
         if not d.get(k):
@@ -149,8 +152,8 @@ def clean_employee_data(data: dict) -> dict:
             raise DomainError("CEP deve ter 8 dígitos.")
         if k == "cod_municipio" and len(v) != 7:
             raise DomainError("Código IBGE do município deve ter 7 dígitos.")
-        if k == "cnpj_sindicato" and len(v) != 14:
-            raise DomainError("CNPJ do sindicato deve ter 14 dígitos.")
+        if k == "cnpj_sindicato" and not valid_cnpj(v):
+            raise DomainError("CNPJ do sindicato inválido (confira os 14 dígitos).")
         out[k] = v
     return out
 
@@ -251,10 +254,13 @@ def _contract_data(db: Session, company: Company, cfg: ESocialConfig, e: Employe
     determinado = e.contract_type in (ContractType.DETERMINADO, ContractType.EXPERIENCIA)
     if determinado and not e.contract_end:
         raise DomainError("Contrato por prazo determinado sem data de término.")
+    sind = d.get("cnpj_sindicato") or cfg.cnpj_sindicato
+    if not sind:
+        raise DomainError(f"Falta o {SIND_PROBLEM}.")
     return {"cargo": job, "cbo": cbo, "codCateg": _categ(e), "salario": salary, "tpContr": 2 if determinado else 1,
             "dtTerm": e.contract_end if determinado else None, "cnpjEstab": company.cnpj, "qtdHrsSem": e.weekly_hours,
             "tpJornada": int(d.get("tp_jornada") or 9), "dscJorn": d.get("dsc_jorn"), "tmpParc": 0,
-            "cnpjSindicato": d.get("cnpj_sindicato") or cfg.cnpj_sindicato, "dtBase": cfg.data_base,
+            "cnpjSindicato": sind, "dtBase": cfg.data_base,
             "aprendiz": e.contract_type == ContractType.APRENDIZ}
 
 
@@ -270,7 +276,7 @@ def generate_admission(db: Session, company: Company, user: User, emp_id: int) -
     e = _employee(db, company, emp_id)
     if e.kind != WorkerKind.EMPREGADO:
         raise DomainError("Sócios (pró-labore) não têm admissão no eSocial; entram na remuneração (S-1200).")
-    probs = employee_problems(e)
+    probs = employee_problems(e, cfg)
     if probs:
         raise DomainError("Complete o cadastro do funcionário para o eSocial: " + ", ".join(probs) + ".")
     d = e.esocial
@@ -469,7 +475,7 @@ def pending_suggestions(db: Session, company: Company) -> list[dict]:
         if e.kind != WorkerKind.EMPREGADO:
             continue
         if f"S-2200:emp:{e.id}" not in refs:
-            out.append({"tipo": "S-2200", "id": e.id, "descricao": f"Admissão de {e.name}", "pendencias": employee_problems(e)})
+            out.append({"tipo": "S-2200", "id": e.id, "descricao": f"Admissão de {e.name}", "pendencias": employee_problems(e, cfg)})
         for h in db.scalars(select(EmployeeEvent).where(EmployeeEvent.employee_id == e.id,
                                                         EmployeeEvent.kind.in_(["SALARIO", "CARGO", "AFASTAMENTO", "RETORNO"]))
                             .order_by(EmployeeEvent.date, EmployeeEvent.id)):

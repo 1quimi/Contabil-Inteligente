@@ -15,8 +15,11 @@ do recibo devolvido pelo eSocial. Para começar a transmitir são necessários:
 - Alertas de vencimento aparecem com 30, 15 e 7 dias. Cada assinatura, transmissão e consulta fica registrada.
 
 ## 2. Configuração da empresa (eSocial › Configuração)
-- Classificação tributária (Tabela 08), FPAS e código de terceiros (Tabela 04), CNPJ do sindicato e data-base,
-  mês de início das informações, desoneração e opção pelo registro eletrônico.
+- Classificação tributária (Tabela 08), FPAS e código de terceiros (Tabela 04), mês de início das informações,
+  desoneração e opção pelo registro eletrônico.
+- CNPJ do sindicato da categoria e data-base são opcionais na configuração: só a admissão (S-2200) e a alteração
+  contratual (S-2206) exigem o sindicato, que pode ser informado no funcionário. Se a empresa já envia o eSocial, a
+  importação (seção 6) preenche os dois a partir das admissões já enviadas.
 - No cadastro da empresa: CNAE principal. Na configuração da folha: RAT e FAP.
 - Em cada empregado: **Funcionários › Dados do eSocial** (sexo, raça/cor, instrução, endereço com código IBGE do
   município, jornada) e data de nascimento; dependentes com data de nascimento.

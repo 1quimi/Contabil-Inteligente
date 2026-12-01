@@ -158,6 +158,25 @@ def test_config_required_and_production_confirmation(admin, company):
     assert r.status_code == 422 and "certificado" in r.json()["detail"]
 
 
+def test_union_cnpj_is_optional_in_config_and_required_only_for_admission(admin, company):
+    _company_ready(admin, company)
+    cfg = _config(admin, company, cnpj_sindicato="", data_base=None)  # empresa sem o dado não fica travada
+    assert cfg["cnpj_sindicato"] is None and not any("sindicato" in p for p in cfg["pendencias"])
+    _config(admin, company, cnpj_sindicato="11.111.111/1111-11", expect=422)  # dígitos verificadores errados
+    _gen(admin, company, tipo="TABELAS")  # tabelas não dependem do sindicato
+    e = _employee(admin, company)
+    r = admin.put(f"/api/companies/{company}/employees/{e['id']}/esocial", json=ESOCIAL_DATA)
+    assert any("sindicato" in p for p in r.json()["pendencias"])
+    r = admin.post(f"/api/companies/{company}/esocial/generate", json={"tipo": "S-2200", "id": e["id"]})
+    assert r.status_code == 422 and "sindicato" in r.json()["detail"]
+    r = admin.put(f"/api/companies/{company}/employees/{e['id']}/esocial",
+                  json={**ESOCIAL_DATA, "cnpj_sindicato": "33.000.167/0001-01"})
+    assert r.json()["pendencias"] == []
+    res = _gen(admin, company, tipo="S-2200", id=e["id"])
+    assert "<cnpjSindCategProf>33000167000101</cnpjSindCategProf>" in admin.get(
+        f"/api/companies/{company}/esocial/events/{res['eventos'][0]['id']}/xml").text
+
+
 def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, company):
     _company_ready(admin, company)
     _config(admin, company)
