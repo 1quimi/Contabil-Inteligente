@@ -25,12 +25,36 @@
 
 Pendente para fase posterior: arquivos contábeis padronizados (SPED ECD), que exigem validação no PVA da Receita.
 
-## Fase 3: folha de pagamento
-- Funcionários, dependentes, histórico salarial/contratual, admissões, férias, 13º, rescisões, pró-labore
-- Cálculo de INSS, FGTS e IRRF com tabelas versionadas por competência; recibos
+## Fase 3: folha de pagamento (entregue)
+- Funcionários (CLT) e sócios (pró-labore): CPF criptografado e mascarado, PIS validado, contrato, cargo/CBO, jornada,
+  centro de custo, dados bancários criptografados; dependentes para IRRF
+- Histórico imutável (garantido no banco) de admissão, alterações salariais e de cargo, afastamentos, retornos e desligamento
+- Tabelas de INSS e IRRF versionadas por início de vigência, com a fonte legal; vêm com as oficiais de 2025 e 2026
+  (Portarias MPS/MF nº 6/2025 e nº 13/2026; IRRF a partir de 05/2025 e de 01/2026 com a redução da Lei 15.270/2025).
+  O escritório cadastra novas vigências pela tela, partindo da tabela anterior
+- Encargos patronais por empresa (INSS, RAT x FAP, terceiros, FGTS); Simples e MEI começam em 0% e pedem conferência
+- Folha mensal: salário proporcional (admissão, desligamento, dias de férias), horas extras 50% e 100% com DSR, faltas,
+  outros proventos com escolha das incidências, outros descontos, vale-transporte (até 6%), adiantamento; INSS progressivo
+  da competência somando férias; IRRF com o mais vantajoso entre deduções legais e desconto simplificado
+- Férias (com 1/3, abono pecuniário e média de variáveis), 13º em duas parcelas e rescisão (5 motivos, aviso prévio
+  proporcional indenizado/trabalhado/descontado, férias vencidas simples ou em dobro, proporcionais, multa de 40% ou 20% do FGTS)
+- Memória de cálculo em cada recibo; recibos em PDF; fechamento gera o lançamento contábil (despesas, encargos e obrigações);
+  reabertura só por estorno, com motivo
+
+Simplificações conhecidas (documentadas na tela ou aqui):
+- Alteração salarial no meio do mês: o cálculo usa o salário vigente na data do cálculo.
+- Férias que atravessam dois meses são contabilizadas no mês de início.
+- Afastados continuam na folha mensal; os dias sem salário são lançados como faltas (auxílio-doença e maternidade
+  pagos pelo INSS não são calculados).
+- Salário-família, insalubridade/periculosidade e adicional noturno ainda não têm rubrica própria; podem entrar como
+  "outros proventos" escolhendo as incidências.
+- "Outros descontos" reduzem a própria despesa de pessoal na contabilização.
+- Guias (DARF, GPS/DCTFWeb, FGTS Digital) não são emitidas: dependem dos sistemas oficiais e virão com o eSocial.
 
 ## Fase 4: certificados A1 e eSocial
 - Central de certificados (upload .pfx/.p12, criptografia no servidor, validade, alertas de 30/15/7 dias, registro de uso)
+- Uso do certificado A1 da empresa já instalado no Windows (repositório "Pessoal" do usuário, o mesmo do Chrome e do Edge),
+  escolhido na tela; a chave privada continua no computador e nunca vai ao navegador
 - Eventos S-1000 a S-2299, S-1200/1210/1298/1299 e SST: XML nos leiautes oficiais, validação por XSD, assinatura XMLDSig,
   transmissão em lote, consulta de protocolo e recibos, fila assíncrona
 - Ambientes de produção restrita e produção; a ativação exige certificado A1 válido do empregador ou procurador

@@ -23,6 +23,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 PASSWORD = "SenhaForte123"
 VALID_CNPJ = "11222333000181"
 OTHER_CNPJ = "11444777000161"
+OFFICIAL_TABLES: list[dict] = []
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -33,6 +34,9 @@ def migrated():
     cfg = Config(str(BASE / "alembic.ini"))
     cfg.set_main_option("script_location", str(BASE / "alembic"))
     command.upgrade(cfg, "head")
+    with eng.connect() as c:  # tabelas legais oficiais semeadas pela migração (preservadas entre testes)
+        OFFICIAL_TABLES[:] = [dict(r._mapping) for r in c.execute(text(
+            "select kind::text as kind, valid_from, data::text as data, source from tax_tables where office_id is null"))]
     yield
 
 
@@ -43,6 +47,9 @@ def clean():
         tables = [r[0] for r in c.execute(text(
             "select tablename from pg_tables where schemaname='public' and tablename <> 'alembic_version'"))]
         c.execute(text(f"TRUNCATE {', '.join(tables)} RESTART IDENTITY CASCADE"))
+        for row in OFFICIAL_TABLES:
+            c.execute(text("insert into tax_tables (kind, valid_from, data, source) "
+                           "values (CAST(:kind AS tax_table_kind), :valid_from, CAST(:data AS JSONB), :source)"), row)
     yield
 
 
