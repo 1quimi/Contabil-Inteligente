@@ -7,13 +7,21 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import get_db
-from app.models import Company, CompanyAccess, Role, User, UserSession
+from app.models import Company, CompanyAccess, OfficeSettings, Role, User, UserSession
 from app.security import hash_token
 from app.services.permissions import OFFICE_WIDE_ROLES, has_permission
 
 
+TRUSTED_PROXIES = {"127.0.0.1", "::1"}
+
+
 def client_ip(request: Request) -> str | None:
-    return request.client.host if request.client else None
+    """IP de quem acessou. Atrás das telas (Next.js, na mesma máquina), vale o X-Forwarded-For que ele repassa."""
+    host = request.client.host if request.client else None
+    fwd = request.headers.get("x-forwarded-for")
+    if host in TRUSTED_PROXIES and fwd:
+        return fwd.split(",")[0].strip()[:64] or host
+    return host
 
 
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
@@ -37,6 +45,12 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         sess.last_seen_at = now
         db.commit()
     request.state.session_id = sess.id
+    if not user.mfa_secret and not request.url.path.startswith("/api/auth/"):
+        st = db.get(OfficeSettings, user.office_id)
+        if st is not None and st.mfa_required:
+            from app.services.common import DomainError
+            raise DomainError("O escritório exige a verificação em duas etapas. Ative-a em Minha conta para continuar.",
+                              status_code=403, code="mfa_obrigatorio")
     return user
 
 

@@ -70,6 +70,11 @@ Ainda não disponível (fazer no portal do eSocial enquanto isso):
 - Eventos de SST (S-2210, S-2220, S-2240), S-2205 (alteração cadastral), S-2300/S-2399 (sem vínculo) e S-1280
 - Guias (DCTFWeb, FGTS Digital): são geradas pelos sistemas oficiais a partir dos eventos aceitos
 
-## Fase 5: assistente de IA e endurecimento
-- Assistente que consulta somente dados autorizados e nunca altera registros sem confirmação expressa
-- Autenticação multifator, recuperação de senha por e-mail, backups automáticos, alertas de atividade suspeita
+## Fase 5: assistente de IA e endurecimento (entregue)
+- Assistente (Claude, da Anthropic) que consulta somente os dados que o perfil do usuário pode ver na empresa selecionada
+  e só propõe alterações (lançamento contábil, conta a pagar/receber), gravadas quando o usuário confirma. Requisitos em
+  [docs/ASSISTENTE.md](ASSISTENTE.md)
+- Verificação em duas etapas (aplicativo autenticador + códigos de recuperação), opcionalmente obrigatória
+- Recuperação de senha por e-mail com o SMTP do escritório
+- Alertas de atividade suspeita no sistema e por e-mail
+- Backups automáticos diários com conferência, retenção e restauração pelo atalho do Windows

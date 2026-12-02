@@ -69,3 +69,15 @@ from app.models.esocial import (  # noqa: F401
     ESocialStatus,
 )
 from app.models.fiscal import FatorRMonth, NfseDocument, NfseSync  # noqa: F401
+from app.models.security import (  # noqa: F401
+    AiAction,
+    AiConversation,
+    AiMessage,
+    BackupRun,
+    BackupSettings,
+    LoginChallenge,
+    MfaRecoveryCode,
+    OfficeSettings,
+    PasswordReset,
+    SecurityAlert,
+)

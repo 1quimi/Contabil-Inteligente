@@ -1,11 +1,12 @@
 import enum
 from datetime import datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func
+from sqlalchemy import JSON, BigInteger, Boolean, DateTime, Enum, ForeignKey, Integer, String, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db import Base
+from app.security import EncryptedString
 
 JSONType = JSON().with_variant(JSONB(), "postgresql")
 
@@ -46,6 +47,11 @@ class User(Base):
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # MFA (TOTP, RFC 6238). O segredo fica criptografado; `mfa_pending_secret` guarda o segredo em configuração.
+    mfa_secret: Mapped[str | None] = mapped_column(EncryptedString(300))
+    mfa_pending_secret: Mapped[str | None] = mapped_column(EncryptedString(300))
+    mfa_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    mfa_last_step: Mapped[int | None] = mapped_column(BigInteger)  # último intervalo aceito (impede reuso do código)
 
     office: Mapped[Office] = relationship()
 
