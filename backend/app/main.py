@@ -12,7 +12,8 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.config import get_settings
-from app.routers import accounting, auth, banking, certificates, companies, esocial, finance, fiscal, payroll, reports, users
+from app.routers import (accounting, assistant, auth, banking, certificates, companies, esocial, finance, fiscal, payroll, reports,
+                         system, users)
 from app.services.common import DomainError
 
 # Valores monetários trafegam como texto ("1234.56") para não perder precisão em float.
@@ -38,8 +39,36 @@ async def _esocial_poller(seconds: int):
             log.warning("Retomada da busca no eSocial falhou: %s", type(ex).__name__)
 
 
+async def _backup_scheduler(seconds: int):
+    """Backups automáticos: confere de tempos em tempos se o backup do dia já foi feito."""
+    from app.services.backup import run_if_due
+
+    while True:
+        await asyncio.sleep(seconds)
+        try:
+            await asyncio.to_thread(run_if_due)
+        except Exception as ex:  # noqa: BLE001  nunca derruba o servidor
+            log.warning("Backup automático: %s", type(ex).__name__)
+
+
+def _recover_backups():
+    from app.db import get_db
+    from app.services.backup import recover_interrupted
+
+    gen = get_db()
+    try:
+        recover_interrupted(next(gen))
+    finally:
+        gen.close()
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    backup_seconds = get_settings().backup_check_seconds
+    if backup_seconds > 0:
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(_recover_backups)
+    backup_task = asyncio.create_task(_backup_scheduler(backup_seconds)) if backup_seconds > 0 else None
     seconds = get_settings().esocial_poll_seconds
     if seconds > 0:
         from app.services.esocial_import import recover_interrupted_jobs
@@ -48,10 +77,11 @@ async def lifespan(_app: FastAPI):
             await asyncio.to_thread(recover_interrupted_jobs)
     task = asyncio.create_task(_esocial_poller(seconds)) if seconds > 0 else None
     yield
-    if task:
-        task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+    for t in (task, backup_task):
+        if t:
+            t.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await t
 
 
 app = FastAPI(title="Contábil Inteligente API", version="0.1.0", lifespan=lifespan)
@@ -106,7 +136,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 
 for r in (auth.router, users.router, companies.router, accounting.router, banking.router, finance.router, payroll.router, reports.router,
-          certificates.router, esocial.router, fiscal.router):
+          certificates.router, esocial.router, fiscal.router, system.router, assistant.router):
     app.include_router(r)
 
 

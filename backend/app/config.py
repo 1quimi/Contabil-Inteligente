@@ -28,6 +28,13 @@ class Settings(BaseSettings):
     esocial_import_sync: bool = False
     esocial_download_daily_limit: int = 10  # acessos por dia por empregador (manual do eSocial, 7.7.7)
     pfx_max_bytes: int = 64 * 1024
+    # Endereço do sistema usado nos links enviados por e-mail (o escritório pode trocar na tela de configurações).
+    public_url: str = "http://localhost:3000"
+    # Backups automáticos: pasta padrão, programa pg_dump (vazio = procurar no PATH) e arquivo da chave a copiar junto.
+    backup_dir: str = ""
+    pg_bin: str = ""
+    key_file: str = ""
+    backup_check_seconds: int = 300  # de quanto em quanto tempo ver se há backup a fazer (0 desliga)
 
 
 @lru_cache

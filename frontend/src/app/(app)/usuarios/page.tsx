@@ -10,7 +10,7 @@ export default function Usuarios() {
   const users = useData<any[]>(() => (canOffice("usuarios.gerenciar") ? api("/users") : null), []);
   const roles = useData<any[]>(() => api("/roles"), []);
   const companies = useData<any[]>(() => api("/companies"), []);
-  const [modal, setModal] = useState<{ kind: "new" | "access" | "reset" | "edit"; user?: any } | null>(null);
+  const [modal, setModal] = useState<{ kind: "new" | "access" | "reset" | "edit" | "mfa"; user?: any } | null>(null);
   if (!canOffice("usuarios.gerenciar")) return <Alert tone="amber">Seu perfil não permite gerenciar usuários.</Alert>;
   const roleName = (v: string) => roles.data?.find((r) => r.valor === v)?.nome || v;
   const close = () => { setModal(null); users.refresh(); };
@@ -27,12 +27,13 @@ export default function Usuarios() {
                 <td className={td}>{u.nome}</td><td className={td}>{u.email}</td><td className={td}>{u.papel_nome}</td>
                 <td className={td + " text-xs"}>{["ADMIN", "SOCIO"].includes(u.papel) ? "Todas" : u.acessos.length ? u.acessos.map((a: any) => <div key={a.company_id}>{a.empresa} · {roleName(a.papel)}</div>) : <span className="text-slate-400">Nenhuma</span>}</td>
                 <td className={td + " text-xs"}>{dateTime(u.ultimo_login)}</td>
-                <td className={td}>{u.ativo ? <Badge tone="green">Ativo</Badge> : <Badge>Inativo</Badge>} {u.bloqueado_ate && new Date(u.bloqueado_ate) > new Date() && <Badge tone="red">Bloqueado</Badge>}</td>
+                <td className={td}>{u.ativo ? <Badge tone="green">Ativo</Badge> : <Badge>Inativo</Badge>} {u.bloqueado_ate && new Date(u.bloqueado_ate) > new Date() && <Badge tone="red">Bloqueado</Badge>} {u.mfa_ativo && <Badge tone="blue">2 etapas</Badge>}</td>
                 <td className={td + " whitespace-nowrap text-right"}>
                   {u.id !== me.id && <>
                     <button className="mr-3 text-navy-700 hover:underline" onClick={() => setModal({ kind: "edit", user: u })}>Editar</button>
                     {!["ADMIN", "SOCIO"].includes(u.papel) && <button className="mr-3 text-navy-700 hover:underline" onClick={() => setModal({ kind: "access", user: u })}>Empresas</button>}
                     <button className="text-navy-700 hover:underline" onClick={() => setModal({ kind: "reset", user: u })}>Redefinir senha</button>
+                    {u.mfa_ativo && <button className="ml-3 text-navy-700 hover:underline" onClick={() => setModal({ kind: "mfa", user: u })}>Redefinir 2 etapas</button>}
                   </>}
                 </td>
               </tr>))}</tbody>
@@ -42,6 +43,7 @@ export default function Usuarios() {
       {modal?.kind === "new" && <NewUser roles={roles.data || []} onClose={close} />}
       {modal?.kind === "edit" && <EditUser user={modal.user} roles={roles.data || []} onClose={close} />}
       {modal?.kind === "reset" && <Reset user={modal.user} onClose={close} />}
+      {modal?.kind === "mfa" && <ResetMfa user={modal.user} onClose={close} />}
       {modal?.kind === "access" && <Access user={modal.user} roles={(roles.data || []).filter((r) => !["ADMIN", "SOCIO"].includes(r.valor))} companies={companies.data || []} onClose={close} />}
     </div>
   );
@@ -116,6 +118,26 @@ function Access({ user, roles, companies, onClose }: any) {
             </Select>
           </div>))}
         <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save}>Salvar acessos</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+function ResetMfa({ user, onClose }: any) {
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  async function go() {
+    setBusy(true);
+    try { await api(`/users/${user.id}/reset-mfa`, { method: "POST" }); onClose(); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title={`Redefinir verificação em duas etapas de ${user.nome}`}>
+      <div className="space-y-3 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <p>Use quando a pessoa perdeu o celular e os códigos de recuperação. A verificação é desligada, as sessões dela são encerradas e
+          ela recebe um alerta. No próximo acesso ela cadastra o aplicativo de novo (obrigatório se o escritório exigir).</p>
+        <p className="text-slate-500">Confirme a identidade da pessoa por outro meio antes de continuar.</p>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button variant="danger" loading={busy} onClick={go}>Redefinir</Button></div>
       </div>
     </Modal>
   );

@@ -35,6 +35,9 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   const text = await res.text();
   const data = text ? JSON.parse(text) : null;
   if (!res.ok) {
+    if (res.status === 403 && data?.code === "mfa_obrigatorio" && typeof window !== "undefined" && !window.location.pathname.startsWith("/conta")) {
+      window.location.href = "/conta?mfa=1";
+    }
     const msg = typeof data?.detail === "string" ? data.detail : "Não foi possível concluir a operação.";
     throw new ApiError(res.status, msg, data?.code, data?.extra);
   }

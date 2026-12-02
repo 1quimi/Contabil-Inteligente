@@ -6,6 +6,7 @@ export type CompanyRef = { id: number; razao_social: string; nome_fantasia: stri
 export type Me = {
   id: number; nome: string; email: string; papel: string; papel_nome: string; escritorio: string;
   permissoes: string[]; must_change_password: boolean; empresas: CompanyRef[];
+  mfa_ativo: boolean; mfa_obrigatorio: boolean; alertas_nao_lidos: number;
 };
 
 type Ctx = {

@@ -3,7 +3,7 @@ import {
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
-  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send, Receipt, Percent,
+  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send, Receipt, Percent, Sparkles, ShieldCheck,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -18,6 +18,7 @@ const NAV: { group: string; items: Item[] }[] = [
   { group: "Geral", items: [
     { href: "/painel", label: "Painel", icon: LayoutDashboard },
     { href: "/empresas", label: "Empresas", icon: Building2 },
+    { href: "/assistente", label: "Assistente", icon: Sparkles, perm: "assistente.usar" },
   ] },
   { group: "Contabilidade", items: [
     { href: "/plano-contas", label: "Plano de contas", icon: ListTree, perm: "contabil.ver" },
@@ -64,6 +65,7 @@ const NAV: { group: string; items: Item[] }[] = [
   { group: "Administração", items: [
     { href: "/usuarios", label: "Usuários e permissões", icon: Users, office: "usuarios.gerenciar" },
     { href: "/auditoria", label: "Auditoria", icon: Shield, office: "auditoria.ver" },
+    { href: "/sistema", label: "Segurança e sistema", icon: ShieldCheck, office: "sistema.configurar" },
     { href: "/conta", label: "Minha conta", icon: UserCog },
   ] },
 ];
@@ -92,6 +94,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
                 <Link key={i.href} href={i.href} onClick={() => setOpen(false)}
                   className={cx("flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-sm", active ? "bg-white/10 text-white" : "text-navy-100/80 hover:bg-white/5 hover:text-white")}>
                   <Icon size={16} /> {i.label}
+                  {i.href === "/conta" && me.alertas_nao_lidos > 0 && <span className="ml-auto rounded-full bg-amber-400 px-1.5 text-[10px] font-semibold text-navy-900">{me.alertas_nao_lidos}</span>}
                 </Link>
               );
             })}
