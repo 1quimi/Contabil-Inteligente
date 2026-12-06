@@ -182,7 +182,9 @@ class Signer:
 
     certificate: Certificate
 
-    def sign(self, xml: bytes) -> bytes:  # pragma: no cover - interface
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:  # pragma: no cover - interface
+        """XMLDSig envelopada. Sem ref_id assina o documento todo (URI=""), como o eSocial; com ref_id assina o elemento
+        com esse Id (URI="#Id"), como a DPS e o pedido de evento da NFS-e nacional. A assinatura fica no elemento raiz."""
         raise NotImplementedError
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
@@ -198,7 +200,7 @@ class PfxSigner(Signer):
         self.certificate = certificate
         self.key, self.cert, self.chain = load_pfx(base64.b64decode(certificate.pfx), certificate.password or "")
 
-    def sign(self, xml: bytes) -> bytes:
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:
         from lxml import etree
         from signxml import XMLSigner, methods, namespaces
 
@@ -206,7 +208,8 @@ class PfxSigner(Signer):
         signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256", digest_algorithm="sha256",
                            c14n_algorithm=C14N)
         signer.namespaces = {None: namespaces.ds}
-        signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False)
+        extra = {"reference_uri": f"#{ref_id}", "id_attribute": "Id"} if ref_id else {}
+        signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False, **extra)
         return etree.tostring(signed, encoding="UTF-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
@@ -243,13 +246,15 @@ class WindowsSigner(Signer):
     def __init__(self, certificate: Certificate):
         self.certificate = certificate
 
-    def sign(self, xml: bytes) -> bytes:
-        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8")})
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:
+        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8"),
+                                      "referencia": ref_id or ""})
         return res["xml"].encode("utf-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         res = _powershell("enviar", {"impressao": self.certificate.thumbprint, "url": url, "corpo": body.decode("utf-8"),
-                                     "soapAction": headers.get("SOAPAction", ""), "timeoutMs": timeout * 1000}, timeout + 30)
+                                     "soapAction": headers.get("SOAPAction", ""), "contentType": headers.get("Content-Type", ""),
+                                     "timeoutMs": timeout * 1000}, timeout + 30)
         return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
 
     def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:

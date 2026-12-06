@@ -7,11 +7,12 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.deps import CompanyCtx, require
-from app.models import Certificate, NfseDocument
+from app.models import Certificate, NfseDocument, NfseEmission
 from app.services import certificates as certs
 from app.services import fator_r as fr
 from app.services import nfse as svc
-from app.services.common import DomainError, audit
+from app.services import nfse_emissao as emi
+from app.services.common import DomainError, audit, only_digits
 
 router = APIRouter(tags=["Fiscal"])
 P = "/api/companies/{company_id}"
@@ -166,3 +167,153 @@ def fator_r_month(competencia: str, body: MonthIn, ctx: CompanyCtx = Depends(req
     ctx.db.commit()
     return {"competencia": _ym(competencia), "folha": row.payroll if row else None, "receita": row.revenue if row else None,
             "observacao": row.note if row else None}
+
+
+# ------------------------------------------------------------------ emissão de NFS-e (SEFIN Nacional)
+
+def _emit_cfg_out(ctx: CompanyCtx) -> dict:
+    c = emi.config_for(ctx.db, ctx.company)
+    cert = emi.certificate(ctx.db, ctx.company, c)
+    return {"ambiente": c.environment, "ambiente_nome": emi.AMBIENTES[c.environment], "certificado_id": c.certificate_id,
+            "certificado": {"id": cert.id, "nome": cert.label, "titular": cert.holder_name, **certs.validity(cert)} if cert else None,
+            "versao": c.versao, "serie": c.serie, "proximo_numero": c.next_number, "op_simp_nac": c.op_simp_nac,
+            "reg_ap_trib_sn": c.reg_ap_trib_sn, "reg_esp_trib": c.reg_esp_trib, "c_trib_nac": c.c_trib_nac,
+            "c_trib_mun": c.c_trib_mun, "c_nbs": c.c_nbs, "descricao": c.descricao, "aliquota": c.aliquota,
+            "p_tot_trib_sn": (c.data or {}).get("p_tot_trib_sn"),
+            "municipio": ctx.company.codigo_municipio_ibge, "inscricao_municipal": ctx.company.inscricao_municipal,
+            "pendencias": emi.problems(ctx.db, ctx.company, c),
+            "opcoes": {"op_simp_nac": emi.OP_SIMP_NAC, "reg_esp_trib": emi.REG_ESP_TRIB, "reg_ap_trib_sn": emi.REG_AP_TRIB_SN,
+                       "motivos_cancelamento": emi.MOTIVOS_CANCELAMENTO}}
+
+
+@router.get(P + "/nfse/emit-config")
+def emit_config(ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    out = _emit_cfg_out(ctx)
+    ctx.db.commit()
+    return out
+
+
+class EmitConfigIn(BaseModel):
+    environment: int = Field(ge=1, le=2)
+    certificate_id: int | None = None
+    serie: str = Field(pattern=r"^\d{1,5}$")
+    proximo_numero: int = Field(ge=1, le=999999999999999)
+    op_simp_nac: str = Field(pattern=r"^[123]$")
+    reg_ap_trib_sn: str | None = Field(None, pattern=r"^[123]$")
+    reg_esp_trib: str = Field("0", pattern=r"^[0-69]$")
+    c_trib_nac: str = Field(pattern=r"^\d{6}$")
+    c_trib_mun: str | None = Field(None, pattern=r"^\d{3}$")
+    c_nbs: str | None = Field(None, pattern=r"^\d{9}$")
+    descricao: str | None = Field(None, max_length=2000)
+    aliquota: Decimal | None = Field(None, ge=0, le=Decimal("9.99"))
+    p_tot_trib_sn: Decimal | None = Field(None, ge=0, le=100)
+    confirm_production: bool = False
+
+
+@router.put(P + "/nfse/emit-config")
+def set_emit_config(body: EmitConfigIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    c = emi.config_for(ctx.db, ctx.company)
+    if body.environment == 1 and c.environment != 1 and not body.confirm_production:
+        raise DomainError("Para emitir em produção, confirme que as notas terão validade jurídica.")
+    if body.certificate_id is not None:
+        cert = ctx.db.get(Certificate, body.certificate_id)
+        if cert is None or cert.office_id != ctx.company.office_id or cert.company_id not in (None, ctx.company_id) or not cert.active:
+            raise DomainError("Certificado não encontrado.", status_code=404)
+    taken = ctx.db.scalar(select(func.max(NfseEmission.numero)).where(
+        NfseEmission.company_id == ctx.company_id, NfseEmission.environment == body.environment,
+        NfseEmission.serie == body.serie))
+    if taken and body.proximo_numero <= taken:
+        raise DomainError(f"O número {body.proximo_numero} já foi usado nesta série; o próximo livre é {taken + 1}.")
+    before = {"ambiente": c.environment, "serie": c.serie, "numero": c.next_number}
+    c.environment, c.certificate_id, c.serie, c.next_number = body.environment, body.certificate_id, body.serie, body.proximo_numero
+    c.op_simp_nac, c.reg_esp_trib = body.op_simp_nac, body.reg_esp_trib
+    c.reg_ap_trib_sn = body.reg_ap_trib_sn if body.op_simp_nac == "3" else None
+    c.c_trib_nac, c.c_trib_mun, c.c_nbs = body.c_trib_nac, body.c_trib_mun, body.c_nbs
+    c.descricao, c.aliquota = (body.descricao or "").strip() or None, body.aliquota
+    c.data = {**(c.data or {}), "p_tot_trib_sn": str(body.p_tot_trib_sn) if body.p_tot_trib_sn is not None else None}
+    c.updated_by = ctx.user.id
+    audit(ctx.db, ctx.user, "nfse.configurar_emissao", "company", ctx.company_id, company_id=ctx.company_id, before=before,
+          after={"ambiente": c.environment, "serie": c.serie, "numero": c.next_number})
+    out = _emit_cfg_out(ctx)
+    ctx.db.commit()
+    return out
+
+
+def emission_out(e: NfseEmission) -> dict:
+    return {"id": e.id, "ambiente": e.environment, "serie": e.serie, "numero": e.numero, "dps_id": e.dps_id, "situacao": e.status,
+            "competencia": e.competencia, "valor": e.valor, "tomador_documento": e.tomador_doc, "tomador": e.tomador_nome,
+            "descricao": e.descricao, "chave": e.chave, "nfse_id": e.nfse_document_id, "mensagens": e.messages or [],
+            "criado_em": e.created_at, "atualizado_em": e.updated_at}
+
+
+@router.get(P + "/nfse/emissions")
+def list_emissions(ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    rows = ctx.db.scalars(select(NfseEmission).where(NfseEmission.company_id == ctx.company_id).order_by(NfseEmission.id.desc()).limit(500))
+    return {"emissoes": [emission_out(e) for e in rows]}
+
+
+class EnderecoIn(BaseModel):
+    logradouro: str = Field(min_length=1, max_length=255)
+    numero: str | None = Field(None, max_length=60)
+    complemento: str | None = Field(None, max_length=156)
+    bairro: str | None = Field(None, max_length=60)
+    cep: str
+    cod_municipio: str = Field(pattern=r"^\d{7}$")
+
+
+class TomadorIn(BaseModel):
+    documento: str
+    nome: str = Field(min_length=1, max_length=300)
+    email: str | None = Field(None, max_length=80)
+    endereco: EnderecoIn | None = None
+
+
+class EmissionIn(BaseModel):
+    competencia: dt.date
+    valor: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
+    descricao: str | None = Field(None, max_length=2000)
+    tomador: TomadorIn | None = None
+    c_trib_nac: str | None = Field(None, pattern=r"^\d{6}$")
+    c_trib_mun: str | None = Field(None, pattern=r"^\d{3}$")
+    c_nbs: str | None = Field(None, pattern=r"^\d{9}$")
+    aliquota: Decimal | None = Field(None, ge=0, le=Decimal("9.99"))
+    iss_retido: bool = False
+    local_prestacao: str | None = Field(None, pattern=r"^\d{7}$")
+
+
+@router.post(P + "/nfse/emissions", status_code=201)
+def create_emission(body: EmissionIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    d = body.model_dump()
+    if d.get("tomador") and d["tomador"].get("endereco"):
+        d["tomador"]["endereco"]["cep"] = only_digits(d["tomador"]["endereco"]["cep"])
+        if len(d["tomador"]["endereco"]["cep"]) != 8:
+            raise DomainError("CEP do tomador deve ter 8 dígitos.")
+    em = emi.emit(ctx.db, ctx.company, ctx.user, d)
+    ctx.db.commit()
+    return emission_out(em)
+
+
+@router.post(P + "/nfse/emissions/{em_id}/check")
+def check_emission(em_id: int, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    em = emi.check(ctx.db, ctx.company, ctx.user, emi.emission(ctx.db, ctx.company, em_id))
+    ctx.db.commit()
+    return emission_out(em)
+
+
+class CancelIn(BaseModel):
+    motivo: str = Field(pattern=r"^[129]$")
+    justificativa: str = Field(min_length=15, max_length=255)
+
+
+@router.post(P + "/nfse/emissions/{em_id}/cancel")
+def cancel_emission(em_id: int, body: CancelIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    em = emi.cancel(ctx.db, ctx.company, ctx.user, emi.emission(ctx.db, ctx.company, em_id), body.motivo, body.justificativa)
+    ctx.db.commit()
+    return emission_out(em)
+
+
+@router.get(P + "/nfse/emissions/{em_id}/xml")
+def emission_xml(em_id: int, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    em = emi.emission(ctx.db, ctx.company, em_id)
+    return Response(em.dps_xml, media_type="application/xml",
+                    headers={"Content-Disposition": f'attachment; filename="{em.dps_id}.xml"'})
