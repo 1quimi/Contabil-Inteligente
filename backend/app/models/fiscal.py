@@ -36,6 +36,11 @@ class NfseDocument(Base):
     situacao: Mapped[str] = mapped_column(String(12), default="NORMAL")  # NORMAL, CANCELADA, SUBSTITUIDA
     eventos: Mapped[list] = mapped_column(JSONType, default=list)
     xml: Mapped[str] = mapped_column(Text)
+    # Contabilização: PENDENTE, LANCADA, ERRO, ESTORNADA, ATENCAO (cancelada com baixa), NAO_SE_APLICA, IGNORADA
+    contab_status: Mapped[str] = mapped_column(String(14), default="PENDENTE", server_default="PENDENTE")
+    contab_message: Mapped[str | None] = mapped_column(String(500))
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    title_id: Mapped[int | None] = mapped_column(ForeignKey("titles.id"))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

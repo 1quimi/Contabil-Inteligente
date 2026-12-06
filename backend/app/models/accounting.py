@@ -139,6 +139,7 @@ class EntryOrigin(str, enum.Enum):
     RATEIO = "RATEIO"
     FINANCEIRO = "FINANCEIRO"
     FOLHA = "FOLHA"
+    FISCAL = "FISCAL"  # notas fiscais importadas ou emitidas
 
 
 class EntryStatus(str, enum.Enum):

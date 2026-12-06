@@ -7,9 +7,10 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from app.deps import CompanyCtx, require
-from app.models import Certificate, NfseDocument, NfseEmission
+from app.models import Account, Certificate, NfseDocument, NfseEmission
 from app.services import certificates as certs
 from app.services import fator_r as fr
+from app.services import nfse_contabil as contab
 from app.services import nfse as svc
 from app.services import nfse_emissao as emi
 from app.services.common import DomainError, audit, only_digits
@@ -32,7 +33,9 @@ def _sync_out(ctx: CompanyCtx) -> dict:
             "ultimo_nsu": s.ult_nsu, "situacao": s.status, "mensagem": s.message, "ultima_busca": s.last_run_at,
             "proxima_busca_permitida": s.next_allowed_at, "historico": list(reversed((s.data or {}).get("log") or []))[:10],
             "eventos_aguardando_nota": sum(len(v) for v in ((s.data or {}).get("eventos_pendentes") or {}).values()),
-            "contagem": counts}
+            "contagem": counts,
+            "contab_pendentes": ctx.db.scalar(select(func.count()).select_from(NfseDocument).where(
+                NfseDocument.company_id == ctx.company_id, NfseDocument.contab_status.in_(("PENDENTE", "ERRO"))))}
 
 
 @router.get(P + "/nfse/config")
@@ -103,7 +106,9 @@ def doc_out(d: NfseDocument) -> dict:
             "direcao": d.direcao, "situacao": d.situacao, "valor_servicos": d.valor_servicos, "valor_liquido": d.valor_liquido,
             "valor_iss": d.valor_iss, "emitente": {"documento": d.emitente_doc, "nome": d.emitente_nome},
             "tomador": {"documento": d.tomador_doc, "nome": d.tomador_nome}, "descricao": d.descricao, "municipio": d.municipio,
-            "origem": d.origem, "nsu": d.nsu, "eventos": d.eventos or []}
+            "origem": d.origem, "nsu": d.nsu, "eventos": d.eventos or [],
+            "contabil": {"situacao": d.contab_status, "situacao_nome": contab.STATUS.get(d.contab_status, d.contab_status),
+                         "mensagem": d.contab_message, "lancamento_id": d.entry_id, "titulo_id": d.title_id}}
 
 
 @router.get(P + "/nfse/documents")
@@ -128,6 +133,66 @@ def nfse_documents(start: dt.date, end: dt.date, direcao: str | None = None, ctx
             m["recebidas"] += d.valor_servicos
             m["qtd_recebidas"] += 1
     return {"notas": [doc_out(d) for d in rows], "meses": [months[k] for k in sorted(months)]}
+
+
+def _accounting_out(ctx: CompanyCtx) -> dict:
+    cfg = contab.settings(ctx.db, ctx.company)
+    accs = {a.id: a for a in ctx.db.scalars(select(Account).where(Account.id.in_([v for v in cfg["contas"].values() if v])))}
+    counts = dict(ctx.db.execute(select(NfseDocument.contab_status, func.count()).where(
+        NfseDocument.company_id == ctx.company_id).group_by(NfseDocument.contab_status)).all())
+    return {"contas": [{"funcao": k, "rotulo": rot, "conta_id": cfg["contas"][k],
+                        "conta": f"{accs[cfg['contas'][k]].code} - {accs[cfg['contas'][k]].name}" if cfg["contas"][k] else None}
+                       for k, (rot, _, _) in contab.CONTAS.items()],
+            "prazo_receber": cfg["prazo_receber"], "prazo_pagar": cfg["prazo_pagar"], "contagem": counts,
+            "situacoes": contab.STATUS}
+
+
+@router.get(P + "/nfse/accounting")
+def nfse_accounting(ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    out = _accounting_out(ctx)
+    ctx.db.commit()
+    return out
+
+
+class AccountingIn(BaseModel):
+    contas: dict[str, int | None]
+    prazo_receber: int = Field(30, ge=0, le=365)
+    prazo_pagar: int = Field(30, ge=0, le=365)
+
+
+@router.put(P + "/nfse/accounting")
+def nfse_set_accounting(body: AccountingIn, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
+    contab.save_settings(ctx.db, ctx.company, ctx.user, body.contas, body.prazo_receber, body.prazo_pagar)
+    out = _accounting_out(ctx)
+    ctx.db.commit()
+    return out
+
+
+class PostIn(BaseModel):
+    start: dt.date | None = None
+    end: dt.date | None = None
+    ids: list[int] | None = None
+
+
+@router.post(P + "/nfse/accounting/post")
+def nfse_post_pending(body: PostIn, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
+    res = contab.post_pending(ctx.db, ctx.company, ctx.user, body.start, body.end, body.ids)
+    ctx.db.commit()
+    return res
+
+
+class IgnoreIn(BaseModel):
+    motivo: str = Field(min_length=5, max_length=300)
+
+
+@router.post(P + "/nfse/documents/{doc_id}/ignore")
+def nfse_ignore(doc_id: int, body: IgnoreIn, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
+    d = ctx.db.get(NfseDocument, doc_id)
+    if d is None or d.company_id != ctx.company_id:
+        raise DomainError("Nota não encontrada.", status_code=404)
+    contab.ignore(ctx.db, ctx.company, ctx.user, d, body.motivo)
+    ctx.db.commit()
+    return doc_out(d)
 
 
 @router.get(P + "/nfse/documents/{doc_id}/xml")
@@ -208,6 +273,22 @@ class EmitConfigIn(BaseModel):
     aliquota: Decimal | None = Field(None, ge=0, le=Decimal("9.99"))
     p_tot_trib_sn: Decimal | None = Field(None, ge=0, le=100)
     confirm_production: bool = False
+
+
+@router.post(P + "/nfse/emit-config/from-xml")
+async def emit_config_from_xml(file: UploadFile | None = File(None), ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    """Lê uma NFS-e emitida pela empresa (arquivo enviado ou a última importada) e devolve os dados para a configuração."""
+    if file is not None:
+        b = await file.read(2 * 1024 * 1024 + 1)
+        if len(b) > 2 * 1024 * 1024:
+            raise DomainError("Arquivo grande demais para uma nota (máximo 2 MB).")
+        try:
+            xml = b.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise DomainError("O arquivo não está em UTF-8.") from None
+    else:
+        xml = contab.latest_emitted_xml(ctx.db, ctx.company)
+    return contab.emitter_settings_from_xml(ctx.db, ctx.company, xml)
 
 
 @router.put(P + "/nfse/emit-config")

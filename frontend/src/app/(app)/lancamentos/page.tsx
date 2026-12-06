@@ -9,7 +9,7 @@ import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money,
 import { api } from "@/lib/api";
 import { date, money, today, toNumber } from "@/lib/format";
 
-const ORIGINS: Record<string, string> = { MANUAL: "Manual", BANCO: "Extrato bancário", ESTORNO: "Estorno", ENCERRAMENTO: "Encerramento", RATEIO: "Rateio", FINANCEIRO: "Financeiro", FOLHA: "Folha" };
+const ORIGINS: Record<string, string> = { MANUAL: "Manual", BANCO: "Extrato bancário", ESTORNO: "Estorno", ENCERRAMENTO: "Encerramento", RATEIO: "Rateio", FINANCEIRO: "Financeiro", FOLHA: "Folha", FISCAL: "Notas fiscais" };
 
 export default function Page() {
   return <CompanyPage perm="contabil.ver">{(cid) => <Lancamentos cid={cid} />}</CompanyPage>;

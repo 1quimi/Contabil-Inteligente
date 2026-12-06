@@ -149,7 +149,8 @@ Requisitos e passo a passo de ativação: [docs/ESOCIAL.md](docs/ESOCIAL.md).
 ## NFS-e e Fator R
 
 Em **Fiscal**: importação das NFS-e do Ambiente Nacional (ou por XML), emissão e cancelamento pelo emissor nacional
-(SEFIN Nacional) com o e-CNPJ da empresa, e a calculadora do Fator R com a folha e o faturamento dos 12 meses anteriores.
+(SEFIN Nacional) com o e-CNPJ da empresa, lançamentos contábeis e títulos gerados pelas notas prestadas e tomadas,
+e a calculadora do Fator R com a folha e o faturamento dos 12 meses anteriores.
 A emissão começa em produção restrita (testes oficiais). Requisitos: [docs/NFSE.md](docs/NFSE.md).
 
 ## Segurança

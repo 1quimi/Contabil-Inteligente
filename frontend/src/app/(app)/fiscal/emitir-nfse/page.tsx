@@ -169,6 +169,26 @@ function ConfigModal({ cid, c, onClose, onSaved }: { cid: number; c: any; onClos
   const [busy, setBusy] = useState(false);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   const o = c.opcoes;
+  const [xml, setXml] = useState<File | null>(null);
+  const [lido, setLido] = useState<any>(null);
+  const [lendo, setLendo] = useState(false);
+
+  async function fromXml(useFile: boolean) {
+    if (useFile && !xml) { setErr("Escolha o arquivo XML de uma NFS-e emitida pela empresa."); return; }
+    setErr(null); setLendo(true);
+    try {
+      let r: any;
+      if (useFile) { const form = new FormData(); form.append("file", xml as File); r = await api(`/companies/${cid}/nfse/emit-config/from-xml`, { form }); }
+      else r = await api(`/companies/${cid}/nfse/emit-config/from-xml`, { method: "POST" });
+      const keep = (v: any, old: any) => (v === null || v === undefined || v === "" ? old : v);
+      setF((p: any) => ({ ...p, op_simp_nac: keep(r.op_simp_nac, p.op_simp_nac), reg_ap_trib_sn: keep(r.reg_ap_trib_sn, p.reg_ap_trib_sn),
+        reg_esp_trib: keep(r.reg_esp_trib, p.reg_esp_trib), c_trib_nac: keep(r.c_trib_nac, p.c_trib_nac), c_trib_mun: keep(r.c_trib_mun, p.c_trib_mun),
+        c_nbs: keep(r.c_nbs, p.c_nbs), descricao: keep(r.descricao, p.descricao), aliquota: keep(r.aliquota, p.aliquota),
+        p_tot_trib_sn: keep(r.p_tot_trib_sn, p.p_tot_trib_sn), serie: keep(r.serie, p.serie),
+        proximo_numero: r.proximo_numero && Number(r.proximo_numero) > Number(p.proximo_numero) ? r.proximo_numero : p.proximo_numero }));
+      setLido(r);
+    } catch (e: any) { setErr(e.message); } finally { setLendo(false); }
+  }
 
   async function save() {
     let confirm_production = false;
@@ -191,6 +211,21 @@ function ConfigModal({ cid, c, onClose, onSaved }: { cid: number; c: any; onClos
     <Modal open wide onClose={onClose} title="Configuração da emissão de NFS-e">
       <div className="space-y-3 text-sm">
         {err && <Alert>{err}</Alert>}
+        <div className="rounded border border-slate-200 bg-slate-50 p-3">
+          <p className="mb-2 font-medium">Preencher a partir de uma nota já emitida</p>
+          <p className="mb-2 text-xs text-slate-600">Envie o XML de uma NFS-e que a empresa emitiu (baixado do Emissor Nacional ou do portal) ou use a última nota emitida já
+            importada. O sistema copia a situação no Simples, o regime, os códigos do serviço, a alíquota, a descrição, a série e o número seguinte; confira e salve.</p>
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-56 flex-1"><Input type="file" accept=".xml" onChange={(e) => setXml(e.target.files?.[0] || null)} /></div>
+            <Button variant="secondary" loading={lendo} onClick={() => fromXml(true)}>Ler XML</Button>
+            <Button variant="secondary" loading={lendo} onClick={() => fromXml(false)}>Usar a última nota importada</Button>
+          </div>
+          {lido && <div className="mt-2 text-xs text-slate-600">
+            Lida a NFS-e {lido.numero_nfse || ""}{lido.emissao ? ` de ${dateTime(lido.emissao)}` : ""}: série {lido.serie || "-"}, DPS nº {lido.ultimo_numero ?? "-"}
+            {lido.proximo_numero ? `; próximo número sugerido ${lido.proximo_numero}` : ""}. {lido.ambiente === 2 ? "Atenção: a nota é da produção restrita." : ""}
+            {(lido.avisos || []).map((a: string) => <div key={a} className="text-amber-700">{a}</div>)}
+          </div>}
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Ambiente"><Select value={f.environment} onChange={set("environment")}><option value={2}>Produção restrita (testes)</option><option value={1}>Produção</option></Select></Field>
           <Field label="Certificado (e-CNPJ da empresa)" hint="Em branco: o da busca de NFS-e ou o do eSocial">

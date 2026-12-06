@@ -76,6 +76,8 @@ Fora do sistema:
   cancelamento e substituição
 - Emissão de NFS-e pelo emissor nacional (SEFIN Nacional): DPS validada nos XSDs oficiais (v1.01), assinada com o e-CNPJ,
   autorização, consulta, reenvio seguro após falha de conexão e cancelamento (evento 101101)
+- Lançamentos contábeis e títulos no financeiro gerados por toda nota importada (prestada ou tomada), com retenções,
+  e estorno automático no cancelamento; configuração do emissor a partir do XML de uma nota já emitida
 - Calculadora do Fator R com a folha (cálculos fechados ou importada do eSocial) e o faturamento (NFS-e ou contabilidade)
 - Requisitos de ativação: [docs/NFSE.md](NFSE.md)
 

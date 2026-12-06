@@ -7,9 +7,8 @@ API do contribuinte (manual "APIs ADN - Contribuintes", gov.br/nfse):
   ChaveAcesso, TipoDocumento, TipoEvento, ArquivoXml em gzip + base64, DataHoraGeracao), Alertas e Erros.
   Até 50 documentos por consulta; HTTP 404 = nada novo; HTTP 429 = limite de consultas excedido.
 
-A consulta não altera nada no ADN. As notas guardadas alimentam o faturamento do Fator R e os relatórios; não geram
-lançamentos contábeis automáticos (a receita já entra pelos extratos e pelo financeiro, e lançá-la de novo duplicaria o
-faturamento na contabilidade).
+A consulta não altera nada no ADN. As notas guardadas alimentam o faturamento do Fator R e geram os lançamentos
+contábeis e os títulos no financeiro (veja nfse_contabil).
 """
 from __future__ import annotations
 
@@ -174,7 +173,11 @@ def store(db: Session, company: Company, user: User | None, xml: str, nsu: int |
             pend[info["chave"]] = [*pend.get(info["chave"], []), {k: ev.get(k) for k in ("codigo", "descricao", "data", "nsu")}]
             s.data = {**(s.data or {}), "eventos_pendentes": pend}
             return "EVENTO_PENDENTE"
+        antes = d.situacao
         _apply_event(d, ev)
+        if antes == "NORMAL" and d.situacao != "NORMAL":
+            from app.services import nfse_contabil
+            nfse_contabil.on_cancel(db, company, user, d)
         return "EVENTO"
     if db.scalar(select(NfseDocument.id).where(NfseDocument.company_id == company.id, NfseDocument.chave == info["chave"])):
         return "EXISTENTE"
@@ -196,6 +199,8 @@ def store(db: Session, company: Company, user: User | None, xml: str, nsu: int |
         _apply_event(d, ev)
     s.data = {**(s.data or {}), "eventos_pendentes": pend}
     db.flush()
+    from app.services import nfse_contabil
+    nfse_contabil.post(db, company, user, d)
     return "NOVA"
 
 

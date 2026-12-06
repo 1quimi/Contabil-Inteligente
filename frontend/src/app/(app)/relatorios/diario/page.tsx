@@ -9,7 +9,7 @@ import { api } from "@/lib/api";
 import { amount, date, money, toNumber } from "@/lib/format";
 
 const TONE: Record<string, "gray" | "green" | "amber" | "blue" | "red"> = {
-  MANUAL: "gray", BANCO: "blue", ESTORNO: "red", ENCERRAMENTO: "amber", RATEIO: "gray", FINANCEIRO: "green", FOLHA: "green",
+  MANUAL: "gray", BANCO: "blue", ESTORNO: "red", ENCERRAMENTO: "amber", RATEIO: "gray", FINANCEIRO: "green", FOLHA: "green", FISCAL: "green",
 };
 
 export default function Page() {
