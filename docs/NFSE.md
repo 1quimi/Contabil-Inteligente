@@ -87,7 +87,7 @@ A tela **Nova NFS-e** segue os blocos do formulário das prefeituras:
 - **Visualizar** monta e valida a DPS no XSD sem assinar, sem transmitir e sem usar o número. **Emitir e enviar por
   e-mail** envia ao tomador, depois da autorização, o XML da NFS-e pelo SMTP do escritório (Administração › Segurança).
 
-- Antes de consumir o número, a DPS é validada nos XSDs oficiais (v1.01). Depois é assinada e enviada.
+- Antes de consumir o número, a DPS é validada nos XSDs oficiais (v1.01, versão de 24/11/2026, a que a SEFIN usa hoje). Depois é assinada e enviada com a declaração `<?xml version="1.0" encoding="UTF-8"?>`.
 - Rejeição: a mensagem da SEFIN aparece na nota; corrija e emita de novo (o número rejeitado não é reaproveitado).
 - Falha de conexão: a nota fica "erro de comunicação". **Consultar** verifica se a DPS chegou a virar NFS-e e, se não
   chegou, reenvia a mesma DPS, sem risco de nota em duplicidade.
