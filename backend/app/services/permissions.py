@@ -1,0 +1,39 @@
+"""Matriz de permissões por perfil. Permissões são avaliadas por empresa."""
+from app.models import Role
+
+ALL = {
+    "empresa.ver", "empresa.editar",
+    "contabil.ver", "contabil.lancar", "contabil.estornar", "contabil.plano", "contabil.encerrar", "contabil.reabrir",
+    "banco.ver", "banco.importar", "banco.classificar", "banco.regras", "banco.conciliar",
+    "relatorios.ver",
+    "usuarios.gerenciar", "auditoria.ver",
+}
+
+ROLE_PERMISSIONS: dict[Role, set[str]] = {
+    Role.ADMIN: set(ALL),
+    Role.SOCIO: set(ALL),
+    Role.CONTADOR: ALL - {"usuarios.gerenciar"},
+    Role.AUXILIAR: {
+        "empresa.ver", "contabil.ver", "contabil.lancar", "banco.ver", "banco.importar",
+        "banco.classificar", "banco.conciliar", "relatorios.ver",
+    },
+    Role.FINANCEIRO: {"empresa.ver", "contabil.ver", "banco.ver", "banco.importar", "banco.conciliar", "relatorios.ver"},
+    Role.DP: {"empresa.ver", "relatorios.ver"},
+    Role.CLIENTE: {"empresa.ver", "contabil.ver", "banco.ver", "relatorios.ver"},
+}
+
+OFFICE_WIDE_ROLES = {Role.ADMIN, Role.SOCIO}
+
+ROLE_LABELS = {
+    Role.ADMIN: "Administrador geral",
+    Role.SOCIO: "Sócio do escritório",
+    Role.CONTADOR: "Contador",
+    Role.DP: "Departamento pessoal",
+    Role.AUXILIAR: "Auxiliar contábil",
+    Role.FINANCEIRO: "Financeiro",
+    Role.CLIENTE: "Cliente da contabilidade",
+}
+
+
+def has_permission(role: Role, perm: str) -> bool:
+    return perm in ROLE_PERMISSIONS.get(role, set())
