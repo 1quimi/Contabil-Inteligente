@@ -76,7 +76,9 @@ Requisito: [Python 3.12+](https://www.python.org/downloads/). Não precisa insta
 3. O navegador abre em http://localhost:3000. Deixe a janela preta aberta enquanto usa; fechar a janela desliga o sistema (o banco é desligado com calma). Ctrl+C e cliques na janela preta são ignorados de propósito, para não derrubar o banco por acidente.
 
 Os dados ficam em `.local\pgdata` (banco) e `.local\chave-criptografia.key` (chave de criptografia). Apagar a pasta
-`.local` **apaga tudo**. Backup: `scripts\local\backup.bat` grava banco e chave na pasta `backups\`.
+`.local` **apaga tudo**. Backups automáticos: configure horário, pasta e retenção em Administração › Segurança e sistema
+(padrão: todo dia a partir das 12h, na pasta `backups\`). Backup na hora com o sistema fechado: `scripts\local\backup.bat`.
+Para voltar a um backup, feche o sistema e dê dois cliques em `Restaurar backup.bat` (ou arraste o arquivo `.dump` sobre ele).
 
 ## Instalação manual (desenvolvimento, sem Docker)
 
@@ -153,5 +155,13 @@ Requisitos e passo a passo de ativação: [docs/ESOCIAL.md](docs/ESOCIAL.md).
 - CPFs criptografados em repouso (Fernet) e exibidos mascarados; senhas e dados sensíveis nunca entram na auditoria.
 - Auditoria de login, alterações cadastrais, lançamentos, estornos, períodos, importações, regras e conciliações.
 
-Ainda não incluído nesta fase (planejado): autenticação multifator, recuperação de senha por e-mail (exige SMTP),
-backups automáticos agendados (hoje há o script de backup manual) e monitoramento de atividade suspeita. Hoje a redefinição de senha é feita pelo administrador.
+- Verificação em duas etapas (TOTP, RFC 6238) com aplicativo autenticador e 10 códigos de recuperação de uso único;
+  o escritório pode exigi-la de todos. O segredo fica criptografado e um código não vale duas vezes.
+- "Esqueci minha senha" por e-mail, com o SMTP do escritório (Gmail, Microsoft 365 ou outro; senha criptografada).
+  Link de uso único válido por 30 minutos, no máximo 3 pedidos por hora, resposta igual para e-mail cadastrado ou não.
+  Sem SMTP configurado, a tela avisa e a redefinição continua sendo feita pelo administrador.
+- Alertas de atividade suspeita (navegador novo, conta bloqueada, muitas tentativas do mesmo IP, senha e MFA alterados,
+  código de recuperação usado, backup com falha) em Minha conta e em Segurança e sistema, e por e-mail com SMTP.
+- Backups automáticos diários (pg_dump conferido com pg_restore, SHA-256, retenção configurável, pasta à escolha) e
+  restauração pelo atalho `Restaurar backup.bat`, que guarda o banco atual antes de trocar.
+- Assistente de IA (Claude, da Anthropic): requisitos e regras em [docs/ASSISTENTE.md](docs/ASSISTENTE.md).

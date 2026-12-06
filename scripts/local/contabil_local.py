@@ -7,8 +7,12 @@ pasta `.local` do projeto (nada é instalado no sistema):
   - build das telas (Next.js).
 Depois sobe banco, API e telas, e abre o navegador. Fechar esta janela desliga o sistema.
 
-Uso:  python scripts/local/contabil_local.py            (iniciar)
-      python scripts/local/contabil_local.py backup     (cópia do banco + chave em backups/)
+Uso:  python scripts/local/contabil_local.py                       (iniciar)
+      python scripts/local/contabil_local.py backup                (cópia do banco + chave em backups/)
+      python scripts/local/contabil_local.py restaurar [arquivo]   (volta o banco para um backup; com o sistema fechado)
+
+Com o sistema aberto, os backups automáticos são feitos pela própria API (horário e pasta em Administração ›
+Segurança e sistema).
 """
 from __future__ import annotations
 
@@ -334,8 +338,11 @@ def serve() -> None:
 
     srv, db_uri = start_db()
     env = os.environ.copy()
+    from pgserver._commands import POSTGRES_BIN_PATH
+
     env.update(CI_DATABASE_URL=db_uri, CI_ENCRYPTION_KEY=encryption_key(), CI_COOKIE_SECURE="false",
-               CI_CORS_ORIGINS=json.dumps([web_url]), PYTHONUTF8="1")
+               CI_CORS_ORIGINS=json.dumps([web_url]), PYTHONUTF8="1", CI_PUBLIC_URL=web_url,
+               CI_PG_BIN=str(POSTGRES_BIN_PATH), CI_BACKUP_DIR=str(ROOT / "backups"), CI_KEY_FILE=str(KEY_FILE))
 
     say("Atualizando a estrutura do banco...")
     run([VENV_PY, "-m", "alembic", "upgrade", "head"], cwd=BACKEND, env=env)
@@ -390,19 +397,95 @@ def serve() -> None:
         shutdown(closing=False)
 
 
-def backup() -> None:
-    import pgserver
+def _pg(name: str) -> Path:
     from pgserver._commands import POSTGRES_BIN_PATH
 
+    return Path(POSTGRES_BIN_PATH) / (f"{name}.exe" if os.name == "nt" else name)
+
+
+def backup() -> None:
+    import pgserver
+
+    prestart_db()
     srv = pgserver.get_server(PGDATA, cleanup_mode=None)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     out = ROOT / "backups"
     out.mkdir(exist_ok=True)
-    run([Path(POSTGRES_BIN_PATH) / "pg_dump.exe" if os.name == "nt" else Path(POSTGRES_BIN_PATH) / "pg_dump",
-         "-Fc", "-f", out / f"contabil-{stamp}.dump", "-d", srv.get_uri(DB_NAME)])
+    run([_pg("pg_dump"), "-Fc", "--no-owner", "--no-privileges", "-f", out / f"contabil-{stamp}.dump", "-d", srv.get_uri(DB_NAME)])
     if KEY_FILE.exists():
         shutil.copy2(KEY_FILE, out / f"chave-criptografia-{stamp}.key")
     say(f"Backup salvo em {out} (banco + chave; guarde os dois juntos).")
+
+
+def restore(arg: str | None) -> None:
+    """Volta o banco para um backup. O banco atual não é apagado: fica guardado com outro nome e ainda é copiado antes."""
+    import pgserver
+
+    web_url = f"http://localhost:{WEB_PORT}"
+    if wait_http(f"{web_url}/api/health", 1) or wait_http(f"http://127.0.0.1:{API_PORT}/api/health", 1):
+        say("O sistema está aberto. Feche a janela do Contábil Inteligente e rode a restauração de novo.")
+        raise SystemExit(1)
+    if arg:
+        dump = Path(arg.strip('"'))
+    else:
+        found = sorted((ROOT / "backups").glob("contabil-*.dump"), key=lambda p: p.stat().st_mtime, reverse=True)[:20]
+        if not found:
+            say(f"Nenhum backup em {ROOT / 'backups'}. Arraste o arquivo .dump sobre o atalho Restaurar backup.")
+            raise SystemExit(1)
+        print("Backups encontrados (mais novo primeiro):")
+        for i, p in enumerate(found, 1):
+            print(f"  {i:2d}) {p.name}  {time.strftime('%d/%m/%Y %H:%M', time.localtime(p.stat().st_mtime))}  "
+                  f"{p.stat().st_size / 1048576:.1f} MB")
+        choice = input("Número do backup a restaurar (Enter cancela): ").strip()
+        if not choice.isdigit() or not 1 <= int(choice) <= len(found):
+            say("Cancelado.")
+            return
+        dump = found[int(choice) - 1]
+    if not dump.exists():
+        say(f"Arquivo não encontrado: {dump}")
+        raise SystemExit(1)
+    key = dump.with_name(dump.name.replace("contabil-", "chave-criptografia-", 1).replace(".dump", ".key"))
+    print()
+    say(f"Restaurar {dump.name}. Tudo o que foi feito no sistema depois desse backup deixa de aparecer.")
+    say("O banco atual não é apagado: antes, é feita uma cópia em backups/ e ele fica guardado com outro nome.")
+    if input('Digite RESTAURAR para continuar: ').strip().upper() != "RESTAURAR":
+        say("Cancelado.")
+        return
+
+    prestart_db()
+    srv = pgserver.get_server(PGDATA, cleanup_mode="stop")
+    try:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        (ROOT / "backups").mkdir(exist_ok=True)
+        exists = "(1 row)" in srv.psql(f"SELECT 1 FROM pg_database WHERE datname = '{DB_NAME}';")
+        if exists:
+            say("Copiando o banco atual antes de restaurar...")
+            run([_pg("pg_dump"), "-Fc", "--no-owner", "--no-privileges", "-f",
+                 ROOT / "backups" / f"antes-da-restauracao-{stamp}.dump", "-d", srv.get_uri(DB_NAME)])
+        tmp = f"{DB_NAME}_restaurando_{stamp.replace('-', '_')}"
+        srv.psql(f"CREATE DATABASE {tmp};")
+        say("Restaurando (pode levar alguns minutos)...")
+        try:
+            run([_pg("pg_restore"), "--no-owner", "--no-privileges", "--exit-on-error", "-d", srv.get_uri(tmp), dump])
+        except subprocess.CalledProcessError:
+            say(f"A restauração falhou; o banco atual continua como estava. O banco parcial ficou como {tmp}.")
+            raise SystemExit(1)
+        if exists:
+            old = f"{DB_NAME}_antes_{stamp.replace('-', '_')}"
+            srv.psql(f"ALTER DATABASE {DB_NAME} RENAME TO {old};")
+            say(f"O banco anterior ficou guardado como {old}.")
+        srv.psql(f"ALTER DATABASE {tmp} RENAME TO {DB_NAME};")
+        if key.exists() and (not KEY_FILE.exists() or KEY_FILE.read_text().strip() != key.read_text().strip()):
+            if KEY_FILE.exists():
+                shutil.copy2(KEY_FILE, LOCAL / f"chave-criptografia-antes-{stamp}.key")
+            shutil.copy2(key, KEY_FILE)
+            say("A chave de criptografia do backup foi colocada no lugar (a anterior ficou guardada em .local).")
+        elif not key.exists():
+            say("Atenção: a chave de criptografia deste backup não estava ao lado do arquivo. Se o backup veio de outra "
+                f"instalação, copie a chave dela para {KEY_FILE}.")
+        say("Pronto. Abra o sistema pelo atalho Abrir Contabil.")
+    finally:
+        srv.cleanup()
 
 
 def main() -> None:
@@ -411,7 +494,7 @@ def main() -> None:
     if Path(sys.executable).resolve() != VENV_PY.resolve():
         # Primeira etapa roda com o Python do sistema; o resto com o do venv.
         ensure_venv()
-        if not (len(sys.argv) > 1 and sys.argv[1] == "backup"):
+        if not (len(sys.argv) > 1 and sys.argv[1] in ("backup", "restaurar")):
             ensure_node()
             ensure_frontend_build()
         # Ctrl+C é ignorado (ver protect_console); quem desliga tudo com calma é o filho, ao fechar a janela.
@@ -419,6 +502,8 @@ def main() -> None:
         sys.exit(subprocess.call([str(VENV_PY), __file__, *sys.argv[1:]]))
     if len(sys.argv) > 1 and sys.argv[1] == "backup":
         backup()
+    elif len(sys.argv) > 1 and sys.argv[1] == "restaurar":
+        restore(sys.argv[2] if len(sys.argv) > 2 else None)
     else:
         serve()
 

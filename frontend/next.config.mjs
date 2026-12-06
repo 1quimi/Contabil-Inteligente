@@ -8,6 +8,8 @@ const nextConfig = {
     return [{ source: "/api/:path*", destination: `${API_URL}/api/:path*` }];
   },
   poweredByHeader: false,
+  // O assistente de IA e o backup manual podem levar mais de 30 s (limite padrão do repasse).
+  experimental: { proxyTimeout: 300_000 },
 };
 
 export default nextConfig;

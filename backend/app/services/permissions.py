@@ -10,22 +10,22 @@ ALL = {
     "folha.ver", "folha.editar", "folha.fechar", "folha.tabelas",
     "esocial.ver", "esocial.gerar", "esocial.enviar", "certificados.gerenciar",
     "fiscal.ver", "fiscal.editar",
-    "usuarios.gerenciar", "auditoria.ver",
+    "usuarios.gerenciar", "auditoria.ver", "sistema.configurar", "assistente.usar",
 }
 
 ROLE_PERMISSIONS: dict[Role, set[str]] = {
     Role.ADMIN: set(ALL),
     Role.SOCIO: set(ALL),
-    Role.CONTADOR: ALL - {"usuarios.gerenciar"},
+    Role.CONTADOR: ALL - {"usuarios.gerenciar", "sistema.configurar"},
     Role.AUXILIAR: {
         "empresa.ver", "contabil.ver", "contabil.lancar", "banco.ver", "banco.importar",
         "banco.classificar", "banco.conciliar", "relatorios.ver", "financeiro.ver", "financeiro.lancar",
-        "fiscal.ver", "fiscal.editar",
+        "fiscal.ver", "fiscal.editar", "assistente.usar",
     },
     Role.FINANCEIRO: {"empresa.ver", "contabil.ver", "banco.ver", "banco.importar", "banco.conciliar", "relatorios.ver",
-                      "financeiro.ver", "financeiro.lancar", "financeiro.estornar", "folha.ver", "fiscal.ver"},
+                      "financeiro.ver", "financeiro.lancar", "financeiro.estornar", "folha.ver", "fiscal.ver", "assistente.usar"},
     Role.DP: {"empresa.ver", "relatorios.ver", "folha.ver", "folha.editar", "folha.fechar", "folha.tabelas", "esocial.ver",
-               "esocial.gerar", "esocial.enviar", "fiscal.ver"},
+               "esocial.gerar", "esocial.enviar", "fiscal.ver", "assistente.usar"},
     Role.CLIENTE: {"empresa.ver", "contabil.ver", "banco.ver", "relatorios.ver", "financeiro.ver", "fiscal.ver"},
 }
 

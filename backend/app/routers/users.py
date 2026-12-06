@@ -42,6 +42,7 @@ def _out(db: Session, u: User) -> dict:
                      .where(CompanyAccess.user_id == u.id)).all()
     return {"id": u.id, "nome": u.name, "email": u.email, "papel": u.role.value, "papel_nome": ROLE_LABELS[u.role],
             "ativo": u.is_active, "ultimo_login": u.last_login_at, "bloqueado_ate": u.locked_until,
+            "mfa_ativo": u.mfa_secret is not None,
             "acessos": [{"company_id": c.id, "empresa": c.razao_social, "papel": a.role.value} for a, c in acc]}
 
 
@@ -121,6 +122,23 @@ def reset_password(user_id: int, body: ResetIn, request: Request, admin: User = 
     audit(db, admin, "usuario.redefinir_senha", "user", u.id, ip=client_ip(request))
     db.commit()
     return {"ok": True}
+
+
+@router.post("/users/{user_id}/reset-mfa")
+def reset_mfa(user_id: int, request: Request, admin: User = Depends(require_office("usuarios.gerenciar")), db: Session = Depends(get_db)):
+    """Para quem perdeu o celular e os códigos de recuperação: desativa o MFA e encerra as sessões do usuário."""
+    from app.services import alerts, mfa
+    u = _get(db, admin, user_id)
+    if u.id == admin.id:
+        raise DomainError("Use Minha conta para alterar a sua própria verificação em duas etapas.")
+    mfa.disable(db, u)
+    for s in db.scalars(select(UserSession).where(UserSession.user_id == u.id, UserSession.revoked_at.is_(None))):
+        s.revoked_at = datetime.now(timezone.utc)
+    audit(db, admin, "usuario.redefinir_mfa", "user", u.id, ip=client_ip(request))
+    alerts.raise_alert(db, u.office_id, "mfa_redefinido", f"{admin.name} redefiniu a verificação em duas etapas da conta {u.email}. "
+                       "Cadastre o aplicativo autenticador de novo no próximo acesso.", user=u, ip=client_ip(request))
+    db.commit()
+    return _out(db, u)
 
 
 @router.put("/users/{user_id}/access")
