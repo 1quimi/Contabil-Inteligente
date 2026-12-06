@@ -3,6 +3,7 @@ import {
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
+  BadgeCheck, Calculator, Settings2, Table2,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -35,6 +36,12 @@ const NAV: { group: string; items: Item[] }[] = [
     { href: "/financeiro/receber", label: "Contas a receber", icon: ArrowDownCircle, perm: "financeiro.ver" },
     { href: "/financeiro/fluxo-caixa", label: "Fluxo de caixa", icon: TrendingUp, perm: "financeiro.ver" },
     { href: "/financeiro/transferencias", label: "Transferências", icon: ArrowLeftRight, perm: "financeiro.ver" },
+  ] },
+  { group: "Folha", items: [
+    { href: "/folha/funcionarios", label: "Funcionários e sócios", icon: BadgeCheck, perm: "folha.ver" },
+    { href: "/folha/calculos", label: "Cálculos da folha", icon: Calculator, perm: "folha.ver" },
+    { href: "/folha/tabelas", label: "Tabelas INSS e IRRF", icon: Table2, perm: "folha.ver" },
+    { href: "/folha/configuracao", label: "Configuração", icon: Settings2, perm: "folha.ver" },
   ] },
   { group: "Relatórios", items: [
     { href: "/relatorios/balancete", label: "Balancete", icon: FileSpreadsheet, perm: "relatorios.ver" },

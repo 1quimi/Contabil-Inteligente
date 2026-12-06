@@ -41,3 +41,19 @@ from app.models.finance import (  # noqa: F401
     TitleKind,
     TitleStatus,
 )
+from app.models.payroll import (  # noqa: F401
+    ContractType,
+    Dependent,
+    DependentRelation,
+    Employee,
+    EmployeeEvent,
+    EmployeeStatus,
+    PayrollRun,
+    PayrollSettings,
+    Payslip,
+    RunKind,
+    RunStatus,
+    TaxTable,
+    TaxTableKind,
+    WorkerKind,
+)

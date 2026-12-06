@@ -308,3 +308,62 @@ def notes_table(d: dict, company: str) -> TableReport:
         if (s.get("texto") or "").strip():
             t.rows.append(Row([f"{i}. {s['titulo']}", s["texto"]]))
     return t
+
+
+# ------------------------------------------------------------------ recibos de pagamento (folha)
+
+def payslips_pdf(run: dict, company: str) -> bytes:
+    """Um recibo por página, com proventos, descontos, líquido, bases e campo de assinatura."""
+    from reportlab.platypus import PageBreak
+
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, leftMargin=14 * mm, rightMargin=14 * mm, topMargin=12 * mm, bottomMargin=12 * mm,
+                            title=f"Recibos - {run['tipo_nome']}", author=company)
+    styles = getSampleStyleSheet()
+    small = styles["BodyText"].clone("small", fontSize=8, leading=10)
+    right = small.clone("right", alignment=2)
+    bold = small.clone("bold", fontName="Helvetica-Bold")
+    comp = run["competencia"]
+    comp_txt = comp.strftime("%m/%Y") if hasattr(comp, "strftime") else str(comp)[:7]
+    story = []
+    for n, r in enumerate(run["recibos"]):
+        if n:
+            story.append(PageBreak())
+        f = r["funcionario"]
+        story += [Paragraph(company, styles["Heading4"]),
+                  Paragraph(f"Recibo de pagamento - {run['tipo_nome']} - competência {comp_txt}", styles["Heading3"]),
+                  Paragraph(f"{f['matricula']} - {f['nome']} - {f['cargo']}", small), Spacer(1, 3 * mm)]
+        data = [[Paragraph("<b>Cód.</b>", small), Paragraph("<b>Descrição</b>", small), Paragraph("<b>Referência</b>", small),
+                 Paragraph("<b>Proventos</b>", right), Paragraph("<b>Descontos</b>", right)]]
+        info = []
+        for i in r["rubricas"]:
+            if i["tipo"] == "I":
+                info.append(i)
+                continue
+            data.append([Paragraph(i["codigo"], small), Paragraph(i["descricao"].replace("&", "&amp;"), small), Paragraph(i["referencia"], small),
+                         Paragraph(br_money(i["valor"]) if i["tipo"] == "P" else "", right),
+                         Paragraph(br_money(i["valor"]) if i["tipo"] == "D" else "", right)])
+        data.append([Paragraph("", small), Paragraph("<b>Totais</b>", small), Paragraph("", small),
+                     Paragraph(f"<b>{br_money(r['proventos'])}</b>", right), Paragraph(f"<b>{br_money(r['descontos'])}</b>", right)])
+        data.append([Paragraph("", small), Paragraph("<b>Valor líquido</b>", small), Paragraph("", small), Paragraph("", right),
+                     Paragraph(f"<b>{br_money(r['liquido'])}</b>", right)])
+        t = Table(data, colWidths=[14 * mm, 78 * mm, 28 * mm, 31 * mm, 31 * mm], repeatRows=1)
+        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E3EBF6")),
+                               ("LINEBELOW", (0, 0), (-1, -1), 0.25, colors.HexColor("#CBD5E1")),
+                               ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#0B1F3A"))]))
+        story.append(t)
+        b = r["bases"]
+        bases = [f"Base INSS: {br_money(b.get('base_inss', 0))}", f"Base FGTS: {br_money(b.get('base_fgts', 0))}",
+                 f"FGTS do mês: {br_money(b.get('fgts', 0))}", f"Base IRRF: {br_money(b.get('base_irrf', 0))}"]
+        story += [Spacer(1, 2 * mm), Paragraph(" | ".join(bases), small)]
+        for i in info:
+            story.append(Paragraph(f"{i['descricao']}: {br_money(i['valor'])} ({i['referencia'] or 'informativo'})", small))
+        story += [Spacer(1, 3 * mm), Paragraph("<b>Memória de cálculo</b>", bold)]
+        story += [Paragraph(m.replace("&", "&amp;").replace("<", "&lt;"), small) for m in r["memoria"]]
+        story += [Spacer(1, 14 * mm), Paragraph("Declaro ter recebido a importância líquida discriminada neste recibo.", small),
+                  Spacer(1, 10 * mm), Paragraph("_______________________________________ &nbsp;&nbsp; Data: ____/____/______", small),
+                  Paragraph(f["nome"], small)]
+    if not story:
+        story.append(Paragraph("Nenhum recibo.", small))
+    doc.build(story)
+    return buf.getvalue()
