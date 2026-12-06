@@ -6,7 +6,7 @@ import { useApp, useData } from "@/components/app-context";
 import { NfseForm } from "./nfse-form";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Select, Table, Textarea, td, th } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, download } from "@/lib/api";
 import { cnpj, date, dateTime } from "@/lib/format";
 
 export default function Page() {
@@ -86,6 +86,10 @@ function Emitir({ cid }: { cid: number }) {
                   {e.chave && <div className="text-xs text-slate-500">Chave {e.chave}</div>}</td>
                 <td className={td + " whitespace-nowrap"}>{dateTime(e.criado_em)}</td>
                 <td className={td + " whitespace-nowrap text-right"}>
+                  {e.nfse_id && <button className="mr-3 text-navy-700 hover:underline disabled:opacity-50" disabled={busy === -e.id}
+                    onClick={async () => { setErr(null); setBusy(-e.id);
+                      try { await download(`/companies/${cid}/nfse/documents/${e.nfse_id}/pdf`, `NFSe-${e.chave}.pdf`); }
+                      catch (x: any) { setErr(x.message); window.scrollTo(0, 0); } finally { setBusy(null); } }}>{busy === -e.id ? "Baixando..." : "PDF"}</button>}
                   <a className="text-navy-700 hover:underline" href={`/api/companies/${cid}/nfse/emissions/${e.id}/xml`}>DPS</a>
                   {emitir && e.situacao === "ERRO" && <Button className="ml-2" variant="secondary" loading={busy === e.id} onClick={() => check(e)}>Consultar / reenviar</Button>}
                   {emitir && e.situacao === "AUTORIZADA" && <button className="ml-3 text-red-700 hover:underline" onClick={() => setCancel(e)}>Cancelar</button>}

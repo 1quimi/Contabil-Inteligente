@@ -402,3 +402,32 @@ def test_layout_by_environment_and_date():
         inf = etree.fromstring(xml).find(f"{{{NS}}}infDPS")
         assert (inf.find(f"{{{NS}}}finNFSe") is not None) == (layout == "20261124")
         assert (inf.find(f"{{{NS}}}IBSCBS/{{{NS}}}finNFSe") is not None) == (layout == "20260209")
+
+
+def test_danfse_pdf_download(admin, company, monkeypatch):
+    _setup(admin, company)
+
+    def fake_post(self, url, body, headers, ca_bundle, timeout=120):
+        dps = _ungz(json.loads(body)["dpsXmlGZipB64"])
+        return HttpResult(201, json.dumps({"chaveAcesso": CHAVE, "nfseXmlGZipB64": _gz(_nfse_xml(dps))}))
+
+    monkeypatch.setattr(certs.PfxSigner, "post", fake_post)
+    em = admin.post(f"/api/companies/{company}/nfse/emissions", json=EMISSAO).json()
+    urls = []
+
+    def fake_pdf(self, url, ca_bundle, accept="application/pdf", timeout=120):
+        urls.append((url, accept))
+        return certs.BinaryResult(200, b"%PDF-1.7 danfse", "application/pdf")
+
+    monkeypatch.setattr(certs.PfxSigner, "get_binary", fake_pdf)
+    r = admin.get(f"/api/companies/{company}/nfse/documents/{em['nfse_id']}/pdf")
+    assert r.status_code == 200 and r.content == b"%PDF-1.7 danfse" and r.headers["content-type"] == "application/pdf"
+    assert CHAVE in r.headers["content-disposition"]
+    # nota de produção restrita: busca no ADN de produção restrita, pela chave
+    assert urls == [(f"https://adn.producaorestrita.nfse.gov.br/danfse/{CHAVE}", "application/pdf")]
+
+    monkeypatch.setattr(certs.PfxSigner, "get_binary",
+                        lambda self, url, ca, accept="application/pdf", timeout=120: certs.BinaryResult(
+                            404, json.dumps({"Erros": [{"Codigo": "E404", "Descricao": "NFS-e não encontrada"}]}).encode(), "application/json"))
+    r = admin.get(f"/api/companies/{company}/nfse/documents/{em['nfse_id']}/pdf")
+    assert r.status_code == 404 and "NFS-e não encontrada" in r.json()["detail"]

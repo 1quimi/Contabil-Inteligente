@@ -101,5 +101,6 @@ ICP-Brasil em `CI_NFSE_CA_BUNDLE` (ou use o mesmo de `CI_ESOCIAL_CA_BUNDLE`). A 
 ## Limitações atuais
 - Tomador no Brasil (CPF/CNPJ) ou não identificado. Exportação de serviços (tomador no exterior), exigibilidade
   suspensa, deduções/reduções da base, obra, evento e intermediário devem ser emitidos no emissor nacional.
-- O DANFSe (PDF) é gerado pelo portal nacional; o e-mail leva o XML e a chave para consulta pública.
+- O e-mail leva o XML e a chave para consulta pública. O DANFSe (PDF oficial) é baixado pelo botão **PDF** nas listas de
+  NFS-e, do Ambiente Nacional (`GET {ADN}/danfse/{chave}`) com o certificado da empresa; precisa de internet.
 - Substituição de NFS-e e pedido de análise fiscal para cancelamento fora do prazo: pelo portal da NFS-e.

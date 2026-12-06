@@ -177,6 +177,13 @@ class HttpResult:
     body: str
 
 
+@dataclass
+class BinaryResult:
+    status: int
+    content: bytes
+    content_type: str
+
+
 class Signer:
     """Interface comum: assina XML de evento e faz POST com TLS mútuo."""
 
@@ -192,6 +199,11 @@ class Signer:
 
     def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
         """GET com TLS mútuo (APIs REST, como a distribuição de NFS-e do Ambiente Nacional)."""
+        raise NotImplementedError
+
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf",
+                   timeout: int = 120) -> BinaryResult:  # pragma: no cover
+        """GET com TLS mútuo que devolve bytes (por exemplo, o PDF do DANFSe)."""
         raise NotImplementedError
 
 
@@ -225,6 +237,13 @@ class PfxSigner(Signer):
         with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
             r = client.get(url, headers={"Accept": "application/json"})
         return HttpResult(r.status_code, r.text)
+
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf", timeout: int = 120) -> BinaryResult:
+        import httpx
+
+        with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
+            r = client.get(url, headers={"Accept": accept})
+        return BinaryResult(r.status_code, r.content, r.headers.get("content-type", ""))
 
     def _tls(self, ca_bundle: str | None) -> ssl.SSLContext:
         ctx = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
@@ -260,6 +279,11 @@ class WindowsSigner(Signer):
     def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         res = _powershell("obter", {"impressao": self.certificate.thumbprint, "url": url, "timeoutMs": timeout * 1000}, timeout + 30)
         return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
+
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf", timeout: int = 120) -> BinaryResult:
+        res = _powershell("obter", {"impressao": self.certificate.thumbprint, "url": url, "timeoutMs": timeout * 1000,
+                                    "accept": accept, "binario": True}, timeout + 30)
+        return BinaryResult(int(res.get("status") or 0), base64.b64decode(res.get("corpoB64") or ""), res.get("tipo") or "")
 
 
 def signer_for(c: Certificate) -> Signer:

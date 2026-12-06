@@ -204,6 +204,18 @@ def nfse_xml(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
                     headers={"Content-Disposition": f'attachment; filename="NFSe-{d.chave}.xml"'})
 
 
+@router.get(P + "/nfse/documents/{doc_id}/pdf")
+def nfse_pdf(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    """DANFSe oficial (PDF) baixado do Ambiente Nacional com o certificado da empresa."""
+    d = ctx.db.get(NfseDocument, doc_id)
+    if d is None or d.company_id != ctx.company_id:
+        raise DomainError("Nota não encontrada.", status_code=404)
+    pdf = svc.danfse(ctx.db, ctx.company, ctx.user, d)
+    ctx.db.commit()
+    return Response(pdf, media_type="application/pdf",
+                    headers={"Content-Disposition": f'attachment; filename="NFSe-{d.numero or ""}-{d.chave}.pdf"'})
+
+
 # ------------------------------------------------------------------ Fator R
 
 def _ym(v: str) -> dt.date:

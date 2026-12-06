@@ -258,7 +258,9 @@ def _errors(body: dict) -> str:
 
 def _certificate(db: Session, company: Company, s: NfseSync) -> Certificate:
     from app.services import esocial as es
-    cid = s.certificate_id or es.config_for(db, company).certificate_id
+    from app.models import NfseEmitConfig
+    emit_cfg = db.get(NfseEmitConfig, company.id)
+    cid = s.certificate_id or es.config_for(db, company).certificate_id or (emit_cfg.certificate_id if emit_cfg else None)
     cert = db.get(Certificate, cid) if cid else None
     if cert is None or cert.office_id != company.office_id or cert.company_id not in (None, company.id):
         raise DomainError("Escolha o certificado A1 da empresa para consultar as NFS-e no Ambiente Nacional.")
@@ -361,3 +363,41 @@ def monthly_revenue(db: Session, company: Company, first: date, last: date) -> d
         k = d.competencia.replace(day=1)
         out[k] = out.get(k, Decimal("0")) + d.valor_servicos
     return out
+
+
+# ------------------------------------------------------------------ DANFSe (PDF oficial)
+
+def _environment_of(xml: str, default: int) -> int:
+    try:
+        amb = _txt(etree.fromstring(xml.encode("utf-8"), parser=PARSER), "tpAmb")
+    except etree.XMLSyntaxError:
+        amb = None
+    return int(amb) if amb in ("1", "2") else default
+
+
+def danfse(db: Session, company: Company, user: User | None, doc: NfseDocument) -> bytes:
+    """Baixa do Ambiente Nacional o DANFSe (PDF oficial) da nota, com o certificado da empresa: GET {ADN}/danfse/{chave}."""
+    s = sync_for(db, company)
+    cert = _certificate(db, company, s)
+    signer = certs.signer_for(cert)
+    ca = get_settings().nfse_ca_bundle or get_settings().esocial_ca_bundle or None
+    url = f"{BASES[_environment_of(doc.xml, s.environment)]}/danfse/{doc.chave}"
+    try:
+        res = signer.get_binary(url, ca)
+    except Exception as ex:  # rede, TLS, Windows
+        motivo = ex.message if isinstance(ex, DomainError) else f"{type(ex).__name__}: {str(ex)[:200]}"
+        raise DomainError(f"Não foi possível baixar o PDF no Ambiente Nacional ({motivo}).", status_code=503) from None
+    certs.log_use(db, cert, user, "consulta", f"DANFSe {doc.chave}: HTTP {res.status}", company_id=company.id,
+                  success=res.status == 200)
+    if res.status == 200 and res.content[:5] == b"%PDF-":
+        return res.content
+    detalhe = ""
+    try:
+        detalhe = _errors(json.loads(res.content.decode("utf-8", "replace") or "{}"))
+    except ValueError:
+        detalhe = res.content[:200].decode("utf-8", "replace")
+    if res.status == 404:
+        raise DomainError("O Ambiente Nacional não encontrou o PDF desta nota" + (f": {detalhe}" if detalhe else ".")
+                          , status_code=404)
+    raise DomainError(f"O Ambiente Nacional não devolveu o PDF (HTTP {res.status}){': ' + detalhe if detalhe else ''}.",
+                      status_code=502)

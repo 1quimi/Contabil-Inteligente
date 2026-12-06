@@ -1,12 +1,12 @@
 "use client";
-import { BookCheck, FileDown, FileUp, RefreshCw } from "lucide-react";
+import { BookCheck, FileDown, FileText, FileUp, RefreshCw } from "lucide-react";
 import { useState } from "react";
 import { AccountSelect } from "@/components/account-select";
 import { useApp, useData } from "@/components/app-context";
 import { PeriodFilter } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Select, Table, Textarea, td, th } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, download } from "@/lib/api";
 import { cnpj, date, dateTime, money } from "@/lib/format";
 
 export default function Page() {
@@ -40,6 +40,13 @@ function Nfse({ cid }: { cid: number }) {
   const [posting, setPosting] = useState(false);
   const [contas, setContas] = useState(false);
   const [ignorar, setIgnorar] = useState<any>(null);
+  const [pdf, setPdf] = useState<number | null>(null);
+
+  async function baixarPdf(n: any) {
+    setErr(null); setPdf(n.id);
+    try { await download(`/companies/${cid}/nfse/documents/${n.id}/pdf`, `NFSe-${n.numero}.pdf`); }
+    catch (e: any) { setErr(e.message); window.scrollTo(0, 0); } finally { setPdf(null); }
+  }
 
   async function postPending() {
     if (!window.confirm("Lançar na contabilidade as notas pendentes com competência no período escolhido? Se a receita ou a despesa de alguma delas já foi lançada "
@@ -145,7 +152,10 @@ function Nfse({ cid }: { cid: number }) {
                     {n.contabil.mensagem && <div className="max-w-xs text-xs text-slate-500">{n.contabil.mensagem}</div>}
                     {can("fiscal.editar") && ["PENDENTE", "ERRO"].includes(n.contabil.situacao) &&
                       <button className="text-xs text-navy-700 hover:underline" onClick={() => setIgnorar(n)}>Não lançar</button>}</td>
-                  <td className={td + " text-right"}><a className="inline-flex items-center gap-1 text-navy-700 hover:underline" href={`/api/companies/${cid}/nfse/documents/${n.id}/xml`}><FileDown size={14} /> XML</a></td>
+                  <td className={td + " whitespace-nowrap text-right"}>
+                    <button className="inline-flex items-center gap-1 text-navy-700 hover:underline disabled:opacity-50" disabled={pdf === n.id} onClick={() => baixarPdf(n)}>
+                      <FileText size={14} /> {pdf === n.id ? "Baixando..." : "PDF"}</button>
+                    <a className="ml-3 inline-flex items-center gap-1 text-navy-700 hover:underline" href={`/api/companies/${cid}/nfse/documents/${n.id}/xml`}><FileDown size={14} /> XML</a></td>
                 </tr>))}</tbody>
             </Table>
           </div>
