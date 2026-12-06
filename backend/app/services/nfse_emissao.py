@@ -17,7 +17,7 @@ import base64
 import gzip
 import json
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import lru_cache
 from pathlib import Path
@@ -160,7 +160,22 @@ def totals(d: dict) -> dict:
             "liquido": valor - desc - ret}
 
 
-def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: datetime) -> tuple[str, bytes]:
+# Leiautes da DPS (XSD v1.01). O de 24/11/2026 vale na produção restrita desde 24/11/2026 e na produção a partir de
+# 07/12/2026; antes disso a produção aceita só o de 09/02/2026 (finNFSe e indDest dentro do IBSCBS).
+LEIAUTE_NOVO, LEIAUTE_ANTIGO = "20261124", "20260209"
+PRODUCAO_LEIAUTE_NOVO = date(2026, 12, 7)
+BRT = timezone(timedelta(hours=-3))
+
+
+def layout_for(environment: int, now: datetime) -> str:
+    if environment == 2 or now.astimezone(BRT).date() >= PRODUCAO_LEIAUTE_NOVO:
+        return LEIAUTE_NOVO
+    return LEIAUTE_ANTIGO
+
+
+def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: datetime,
+              layout: str | None = None) -> tuple[str, bytes]:
+    novo = (layout or layout_for(cfg.environment, now)) == LEIAUTE_NOVO
     ident = dps_id(company.codigo_municipio_ibge, company.cnpj, cfg.serie, numero)
     root = etree.Element(f"{{{NS}}}DPS", nsmap={None: NS}, versao=cfg.versao)
     inf = _sub(root, "infDPS")
@@ -172,7 +187,8 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
     _sub(inf, "nDPS", numero)
     _sub(inf, "dCompet", d["competencia"].isoformat())
     _sub(inf, "tpEmit", 1)
-    _sub(inf, "finNFSe", 0)  # NFS-e regular
+    if novo:
+        _sub(inf, "finNFSe", 0)  # NFS-e regular
     _sub(inf, "cLocEmi", company.codigo_municipio_ibge)
     prest = _sub(inf, "prest")
     _sub(prest, "CNPJ", company.cnpj)
@@ -206,16 +222,19 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
         if t.get("email"):
             _sub(toma, "email", _clean(t["email"], 80))
     ib = d.get("ibscbs") or {}
-    _sub(inf, "indDest", ib.get("ind_dest") or "0")  # 0: o destinatário é o próprio tomador
+    if novo:
+        _sub(inf, "indDest", ib.get("ind_dest") or "0")  # 0: o destinatário é o próprio tomador
     serv = _sub(inf, "serv")
     _sub(_sub(serv, "locPrest"), "cLocPrestacao", d["local_prestacao"])
     cs = _sub(serv, "cServ")
     _sub(cs, "cTribNac", d["c_trib_nac"])
     if d.get("c_trib_mun"):
         _sub(cs, "cTribMun", d["c_trib_mun"])
-    if d.get("c_nbs"):
+    if novo and d.get("c_nbs"):
         _sub(cs, "cNBS", d["c_nbs"])
     _sub(cs, "xDescServ", _clean(d["descricao"], 2000))
+    if not novo and d.get("c_nbs"):
+        _sub(cs, "cNBS", d["c_nbs"])
     if d.get("informacoes_complementares"):
         _sub(_sub(serv, "infoCompl"), "xInfComp", _clean(d["informacoes_complementares"], 2000))
     val = _sub(inf, "valores")
@@ -268,7 +287,7 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
         _sub(tot, "pTotTribSN", _money(_d(ta.get("sn")) if ta.get("sn") not in (None, "") else _d((cfg.data or {}).get("p_tot_trib_sn"))))
     else:
         _sub(tot, "indTotTrib", 0)  # não informa estimativa de tributos (Decreto 8.264/2014)
-    if ib.get("cst") and ib.get("c_class_trib"):
+    if novo and ib.get("cst") and ib.get("c_class_trib"):
         g = _sub(inf, "IBSCBS")
         if ib.get("ind_final") not in (None, ""):
             _sub(g, "indFinal", ib["ind_final"])
@@ -277,6 +296,16 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
         tr = _sub(_sub(g, "valores"), "trib")
         _sub(tr, "CST", ib["cst"])
         _sub(tr, "cClassTrib", ib["c_class_trib"])
+    elif not novo and ib.get("c_ind_op") and ib.get("cst") and ib.get("c_class_trib"):
+        g = _sub(inf, "IBSCBS")
+        _sub(g, "finNFSe", 0)
+        if ib.get("ind_final") not in (None, ""):
+            _sub(g, "indFinal", ib["ind_final"])
+        _sub(g, "cIndOp", ib["c_ind_op"])
+        _sub(g, "indDest", ib.get("ind_dest") or "0")
+        sit = _sub(_sub(_sub(g, "valores"), "trib"), "gIBSCBS")
+        _sub(sit, "CST", ib["cst"])
+        _sub(sit, "cClassTrib", ib["c_class_trib"])
     return ident, etree.tostring(root, encoding="UTF-8", xml_declaration=False)
 
 
@@ -302,13 +331,22 @@ def _schema(name: str) -> etree.XMLSchema:
     return etree.XMLSchema(etree.parse(str(XSD_DIR / name)))
 
 
+def dps_layout(xml: bytes) -> str:
+    """Leiaute de uma DPS montada: o novo tem finNFSe direto no infDPS."""
+    inf = dist._ln(etree.fromstring(xml), "infDPS")
+    return LEIAUTE_NOVO if inf is not None and inf.find(f"{{{NS}}}finNFSe") is not None else LEIAUTE_ANTIGO
+
+
 def validate(xml: bytes, kind: str = "DPS", signed: bool = False) -> list[str]:
     from app.esocial.eventos import _signature_placeholder
 
     doc = etree.fromstring(xml)
     if not signed:
         doc.append(_signature_placeholder("http://www.w3.org/2000/09/xmldsig#"))
-    schema = _schema("DPS_v1.01.xsd" if kind == "DPS" else "pedRegEvento_v1.01.xsd")
+    if kind == "DPS":
+        schema = _schema("DPS_v1.01.xsd" if dps_layout(xml) == LEIAUTE_NOVO else f"{LEIAUTE_ANTIGO}/DPS_v1.01.xsd")
+    else:
+        schema = _schema("pedRegEvento_v1.01.xsd")
     if schema.validate(doc):
         return []
     return [f"{e.path}: {e.message}" for e in schema.error_log][:20]
@@ -439,6 +477,7 @@ def preview(db: Session, company: Company, d: dict, *, now: datetime | None = No
     ident, xml = build_dps(company, cfg, numero, data, now)
     return {"serie": cfg.serie, "numero": numero, "ambiente": cfg.environment, "ambiente_nome": AMBIENTES[cfg.environment],
             "dps_id": ident, "erros": validate(xml), "xml": xml.decode("utf-8"),
+            "leiaute": "24/11/2026" if dps_layout(xml) == LEIAUTE_NOVO else "09/02/2026",
             "totais": {k: str(v) for k, v in totals(data).items()}}
 
 

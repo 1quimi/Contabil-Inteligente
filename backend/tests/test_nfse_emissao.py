@@ -379,3 +379,26 @@ def test_xml_declaration_replaces_bom_and_old_declaration():
     d = b'<?xml version="1.0" encoding="UTF-8"?>'
     assert emi.with_declaration(b"<DPS/>") == d + b"<DPS/>"
     assert emi.with_declaration(b"\xef\xbb\xbf<?xml version='1.0' encoding='utf-8'?>\n<DPS/>") == d + b"<DPS/>"
+
+
+def test_layout_by_environment_and_date():
+    import datetime as dt
+    from types import SimpleNamespace
+
+    brt = dt.timezone(dt.timedelta(hours=-3))
+    assert emi.layout_for(1, dt.datetime(2026, 12, 6, 23, 59, tzinfo=brt)) == "20260209"
+    assert emi.layout_for(1, dt.datetime(2026, 12, 7, 0, 0, tzinfo=brt)) == "20261124"
+    assert emi.layout_for(2, dt.datetime(2026, 12, 1, tzinfo=brt)) == "20261124"
+    company = SimpleNamespace(codigo_municipio_ibge="3543402", cnpj=VALID_CNPJ, inscricao_municipal="1234567")
+    cfg = SimpleNamespace(versao="1.01", serie="1", environment=1, op_simp_nac="3", reg_ap_trib_sn="1", reg_esp_trib="0",
+                          data={"p_tot_trib_sn": "6.00"})
+    d = {**COMPLETA, "competencia": dt.date(2026, 12, 6), "c_trib_nac": "040101", "c_nbs": "123012200", "local_prestacao": "3543402",
+         "tomador": {**COMPLETA["tomador"], "documento": "11222333000181",
+                     "endereco": {**COMPLETA["tomador"]["endereco"], "cep": "01310100"}}}
+    now = dt.datetime(2026, 12, 6, 20, 0, tzinfo=brt)
+    for layout in ("20260209", "20261124"):
+        _, xml = emi.build_dps(company, cfg, 9, d, now, layout)
+        assert emi.dps_layout(xml) == layout and emi.validate(xml) == [], (layout, emi.validate(xml))
+        inf = etree.fromstring(xml).find(f"{{{NS}}}infDPS")
+        assert (inf.find(f"{{{NS}}}finNFSe") is not None) == (layout == "20261124")
+        assert (inf.find(f"{{{NS}}}IBSCBS/{{{NS}}}finNFSe") is not None) == (layout == "20260209")

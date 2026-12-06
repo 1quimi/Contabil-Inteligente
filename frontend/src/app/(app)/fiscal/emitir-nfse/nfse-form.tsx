@@ -426,7 +426,7 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
               <Ro label="Retenções federais" value={money(prev.totais.retencoes_federais)} /><Ro label="ISS retido (estimado)" value={money(prev.totais.iss_retido_estimado)} />
               <Ro label="Líquido" value={money(prev.totais.liquido)} />
             </div>
-            <p className="text-xs text-slate-500">Prévia sem assinatura e sem transmissão; o número {prev.numero} só é usado ao emitir. Identificador: {prev.dps_id}</p>
+            <p className="text-xs text-slate-500">Prévia sem assinatura e sem transmissão; o número {prev.numero} só é usado ao emitir. Leiaute de {prev.leiaute}. Identificador: {prev.dps_id}</p>
             <pre className="max-h-96 overflow-auto rounded bg-slate-50 p-3 text-xs">{prev.xml.replace(/></g, ">\n<")}</pre>
             <div className="flex justify-end"><Button variant="secondary" onClick={() => setPrev(null)}>Fechar</Button></div>
           </div>
