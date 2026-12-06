@@ -690,7 +690,8 @@ def _apply_tsv(db, company, user, dl, info) -> str:
                        admission_date=info["inicio"], contract_type=ContractType.NAO_SE_APLICA,
                        job_title=(info.get("cargo") or SOCIO_CATEGS[categ])[:120], cbo=only_digits(info.get("cbo"))[:6] or None,
                        salary=sal, weekly_hours=Decimal("44"), status=EmployeeStatus.ATIVO,
-                       esocial={**_esocial_fields(info), "cod_categ": categ},
+                       esocial={**_esocial_fields(info), "cod_categ": categ,
+                                **({"tsv_matricula": info["matricula"]} if info.get("matricula") else {})},
                        notes=f"Importado do eSocial (S-2300, recibo {dl.receipt or 'não informado'})."
                              + ("" if sal > 0 else " Pró-labore preenchido pela folha importada, se houver: confira."))
         db.add(emp)
@@ -703,7 +704,8 @@ def _apply_tsv(db, company, user, dl, info) -> str:
             emp.admission_date = info["inicio"]  # a data do S-2300 substitui a estimada pela primeira folha
         if not emp.birth_date and info.get("nascimento"):
             emp.birth_date = info["nascimento"]
-        emp.esocial = {**_esocial_fields(info), "cod_categ": categ, **(emp.esocial or {})}
+        emp.esocial = {**_esocial_fields(info), "cod_categ": categ, **(emp.esocial or {}),
+                       **({"tsv_matricula": info["matricula"]} if info.get("matricula") else {})}
         msg = f"Sócio/diretor {emp.name} já existia: dados do eSocial completados."
     dl.employee_id = emp.id
     link_worker(db, company, emp)

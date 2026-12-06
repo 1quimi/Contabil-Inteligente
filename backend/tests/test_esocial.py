@@ -190,7 +190,10 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
                       job_title="Sócio administrador", salary="5000", admission_date="2020-01-01")
     pend = admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]
     adm = next(p for p in pend if p["tipo"] == "S-2200")
-    assert "sexo" in adm["pendencias"] and not any(p.get("id") == socio["id"] for p in pend)
+    assert "sexo" in adm["pendencias"]
+    # sócio (723): o S-2300 é obrigatório para as categorias 721 a 723
+    tsv = next(p for p in pend if p["tipo"] == "S-2300" and p["id"] == socio["id"])
+    assert "sexo" in tsv["pendencias"]
     r = _gen(admin, company, expect=422, tipo="S-2200", id=e["id"])
     assert "Complete o cadastro" in r["detail"]
     r = admin.put(f"/api/companies/{company}/employees/{e['id']}/esocial", json={**ESOCIAL_DATA, "uf": "XX"})
@@ -211,11 +214,11 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
                json={"date": "2026-02-10", "afastado": True, "reason": "Atestado médico", "cod_mot_afast": "03"})
     admin.post(f"/api/companies/{company}/employees/{e['id']}/leave",
                json={"date": "2026-02-25", "afastado": False, "reason": "Retorno ao trabalho"})
-    pend = admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]
+    pend = [p for p in admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"] if p["tipo"] != "S-2300"]
     assert [p["tipo"] for p in pend] == ["S-2206", "S-2230", "S-2230"]
     for p in pend:
         _all_valid(_gen(admin, company, tipo=p["tipo"], id=p["id"]))
-    assert admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"] == []
+    assert [p["tipo"] for p in admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]] == ["S-2300"]
 
     # Folha de março com outros proventos e descontos -> S-1200, S-1210, S-1299
     run = admin.post(f"/api/companies/{company}/payroll-runs",
