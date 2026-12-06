@@ -313,8 +313,20 @@ def validate(xml: bytes, kind: str = "DPS", signed: bool = False) -> list[str]:
     return [f"{e.path}: {e.message}" for e in schema.error_log][:20]
 
 
+XML_DECL = b'<?xml version="1.0" encoding="UTF-8"?>'
+
+
+def with_declaration(xml: bytes) -> bytes:
+    """A SEFIN Nacional exige a declaração de codificação UTF-8 no início do XML (sem ela responde E1229). Tira BOM e
+    declaração anterior, se houver. Fica fora do elemento assinado, então não afeta a assinatura."""
+    xml = xml.lstrip(b"\xef\xbb\xbf").lstrip()
+    if xml.startswith(b"<?xml"):
+        xml = xml[xml.index(b"?>") + 2:].lstrip()
+    return XML_DECL + xml
+
+
 def _gz(xml: bytes) -> str:
-    return base64.b64encode(gzip.compress(xml)).decode("ascii")
+    return base64.b64encode(gzip.compress(with_declaration(xml))).decode("ascii")
 
 
 def _ungz(b64: str) -> str:

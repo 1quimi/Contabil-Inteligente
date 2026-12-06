@@ -27,6 +27,8 @@ def _gz(xml: bytes) -> str:
 
 def _nfse_xml(dps: bytes, chave: str = CHAVE) -> bytes:
     """NFS-e de teste no formato nacional, contendo a DPS enviada (como a SEFIN devolve)."""
+    if dps.startswith(b"<?xml"):
+        dps = dps[dps.index(b"?>") + 2:]
     return (f'<NFSe xmlns="{NS}" versao="1.01"><infNFSe Id="NFS{chave}"><nNFSe>1</nNFSe><dhProc>2026-12-06T10:00:00-03:00</dhProc>'
             f'<emit><CNPJ>{VALID_CNPJ}</CNPJ><xNome>EMPRESA TESTE LTDA</xNome></emit>'
             f'<valores><vLiq>1500.00</vLiq><vISSQN>30.00</vISSQN></valores>').encode() + dps + b"</infNFSe></NFSe>"
@@ -72,6 +74,8 @@ def test_dps_is_valid_signed_and_authorized(admin, company, monkeypatch):
     assert calls[0]["headers"]["Content-Type"] == "application/json"
 
     dps = _ungz(json.loads(calls[0]["body"])["dpsXmlGZipB64"])
+    # a SEFIN recusa (E1229) XML sem a declaração de codificação UTF-8
+    assert dps.startswith(b'<?xml version="1.0" encoding="UTF-8"?><DPS ')
     assert emi.validate(dps, signed=True) == []
     root = etree.fromstring(dps)
     inf = root.find(f"{{{NS}}}infDPS")
@@ -93,6 +97,8 @@ def test_dps_is_valid_signed_and_authorized(admin, company, monkeypatch):
     def fake_cancel(self, url, body, headers, ca_bundle, timeout=120):
         calls.append({"url": url, "body": body})
         ped = _ungz(json.loads(body)["pedidoRegistroEventoXmlGZipB64"])
+        assert ped.startswith(b'<?xml version="1.0" encoding="UTF-8"?><pedRegEvento ')
+        ped = ped[ped.index(b"?>") + 2:]
         evento = f'<evento xmlns="{NS}" versao="1.01"><infEvento Id="EVT{CHAVE}1011010"><nSeqEvento>1</nSeqEvento>'.encode() + ped + b"</infEvento></evento>"
         return HttpResult(201, json.dumps({"eventoXmlGZipB64": _gz(evento)}))
 
@@ -367,3 +373,9 @@ def test_services_used_in_config(admin, company, monkeypatch):
     cfg = admin.get(f"/api/companies/{company}/nfse/emit-config").json()
     assert cfg["servicos_usados"] == [{"c_trib_nac": "171901", "c_trib_mun": "001", "c_nbs": None,
                                        "descricao": "Honorários contábeis de novembro/2026", "aliquota": None, "notas": 1}]
+
+
+def test_xml_declaration_replaces_bom_and_old_declaration():
+    d = b'<?xml version="1.0" encoding="UTF-8"?>'
+    assert emi.with_declaration(b"<DPS/>") == d + b"<DPS/>"
+    assert emi.with_declaration(b"\xef\xbb\xbf<?xml version='1.0' encoding='utf-8'?>\n<DPS/>") == d + b"<DPS/>"
