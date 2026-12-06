@@ -352,7 +352,8 @@ def s1299(evt_id, amb, emp, d) -> bytes:
                        ("verProc", VER_PROC)]),
         ("ideEmpregador", ide_empregador(emp)),
         ("infoFech", [("evtRemun", d["evtRemun"]), ("evtPgtos", d["evtPgtos"]), ("evtComProd", False),
-                      ("evtContratAvNP", False), ("evtInfoComplPer", d.get("evtInfoComplPer", False))]),
+                      ("evtContratAvNP", False), ("evtInfoComplPer", d.get("evtInfoComplPer", False)),
+                      ("transDCTFWeb", "S" if d.get("transDCTFWeb") else None)]),
     ])
 
 

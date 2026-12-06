@@ -157,6 +157,7 @@ class GenerateIn(BaseModel):
     id: int | None = None
     periodo: str | None = None
     complementar: ComplementarIn | None = None
+    transmitir_dctfweb: bool = True  # S-1299: pede a transmissão imediata da DCTFWeb
 
 
 @router.post(P + "/generate", status_code=201)
@@ -174,7 +175,7 @@ def generate(body: GenerateIn, ctx: CompanyCtx = Depends(require("esocial.gerar"
         "S-2299": lambda: svc.generate_termination(db, c, u, body.id),
         "S-1200": lambda: svc.generate_remuneration(db, c, u, body.periodo),
         "S-1210": lambda: svc.generate_payments(db, c, u, body.periodo),
-        "S-1299": lambda: svc.generate_closing(db, c, u, body.periodo),
+        "S-1299": lambda: svc.generate_closing(db, c, u, body.periodo, body.transmitir_dctfweb),
         "S-1298": lambda: svc.generate_reopening(db, c, u, body.periodo),
         "S-1280": lambda: svc.generate_complementary(db, c, u, body.periodo,
                                                      body.complementar.model_dump() if body.complementar else {}),

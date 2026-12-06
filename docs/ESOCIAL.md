@@ -42,6 +42,11 @@ A aba **Gerar** lista o que está pendente: S-2205 quando muda um dado pessoal (
 já teve a admissão enviada, S-2300 para sócios sem o evento de início, S-2399 para quem foi encerrado e registros de
 SST ainda não enviados.
 
+**DCTFWeb**: o S-1299 sai, por padrão, com o pedido de transmissão imediata da DCTFWeb (campo `transDCTFWeb`, o mesmo
+botão do portal do eSocial; obrigatório para MEI). A Receita transmite a declaração do período; o DARF é emitido na
+DCTFWeb, no e-CAC. Desmarque "Transmitir a DCTFWeb no fechamento" para transmiti-la manualmente. Se a empresa também tiver
+EFD-Reinf no mês, confira a declaração no e-CAC.
+
 O sistema envia sempre o menor grupo pendente e bloqueia o grupo seguinte enquanto o anterior não foi processado.
 Os lotes são consultados automaticamente a cada 2 minutos (`CI_ESOCIAL_POLL_SECONDS`, 0 desliga) e também pelo botão
 "Consultar agora".

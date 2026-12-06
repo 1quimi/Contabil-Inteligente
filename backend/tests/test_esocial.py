@@ -238,9 +238,14 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
     ev = admin.get(f"/api/companies/{company}/esocial/events/{maria['id']}/xml")
     assert ev.status_code == 200 and b"<codRubr>OP010</codRubr>" in ev.content and b"<codRubr>OD</codRubr>" in ev.content
     _all_valid(_gen(admin, company, tipo="S-1210", periodo="2026-04"))
-    _all_valid(_gen(admin, company, tipo="S-1299", periodo="2026-03"))
-    # Gerar de novo substitui o anterior ainda não enviado
-    again = _gen(admin, company, tipo="S-1299", periodo="2026-03")
+    fech = _gen(admin, company, tipo="S-1299", periodo="2026-03")
+    _all_valid(fech)
+    xml = admin.get(f"/api/companies/{company}/esocial/events/{fech['eventos'][0]['id']}/xml").content
+    assert b"<transDCTFWeb>S</transDCTFWeb>" in xml  # pede a transmissão imediata da DCTFWeb (padrão)
+    # Gerar de novo substitui o anterior ainda não enviado; sem a transmissão automática da DCTFWeb
+    again = _gen(admin, company, tipo="S-1299", periodo="2026-03", transmitir_dctfweb=False)
+    _all_valid(again)
+    assert b"transDCTFWeb" not in admin.get(f"/api/companies/{company}/esocial/events/{again['eventos'][0]['id']}/xml").content
     events = admin.get(f"/api/companies/{company}/esocial/events?tipo=S-1299").json()["eventos"]
     assert [x["id"] for x in events] == [again["eventos"][0]["id"]]
     subst = admin.get(f"/api/companies/{company}/esocial/events?situacao=SUBSTITUIDO&tipo=S-1299").json()["eventos"]

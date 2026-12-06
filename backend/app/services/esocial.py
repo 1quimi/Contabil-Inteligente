@@ -537,7 +537,9 @@ def generate_payments(db: Session, company: Company, user: User, period: str, *,
     return out
 
 
-def generate_closing(db: Session, company: Company, user: User, period: str) -> ESocialEvent:
+def generate_closing(db: Session, company: Company, user: User, period: str, trans_dctfweb: bool = True) -> ESocialEvent:
+    """S-1299. Com trans_dctfweb, pede à Receita a transmissão imediata da DCTFWeb do período (campo transDCTFWeb);
+    obrigatório para classificação tributária 04 (MEI). O DARF continua sendo emitido na DCTFWeb (e-CAC)."""
     _require_config(db, company)
     ind, per, _, _ = _period(period)
     cfg = config_for(db, company)
@@ -550,7 +552,9 @@ def generate_closing(db: Session, company: Company, user: User, period: str) -> 
             ESocialEvent.environment == cfg.environment,
             ESocialEvent.status.in_([ESocialStatus.PENDENTE, ESocialStatus.ENVIADO, ESocialStatus.ACEITO]))))
     data = {"indApuracao": ind, "perApur": per, "evtRemun": has("S-1200"), "evtPgtos": has("S-1210") if ind == 1 else False,
-            "evtInfoComplPer": has("S-1280")}
+            "evtInfoComplPer": has("S-1280"),
+            # transDCTFWeb só existe a partir de 10/2021 (e vale também para o 13º, período AAAA)
+            "transDCTFWeb": (trans_dctfweb or cfg.class_trib == "04") and per >= "2021-10"}
     n = sum(ev.event_type == "S-1299" for ev in _closing_events(db, company, per))
     ref = f"S-1299:{per}" if n == 0 else f"S-1299:{per}:{n + 1}"  # novo fechamento depois de uma reabertura
     return _store(db, company, user, "S-1299", ref, f"Fechamento dos eventos periódicos ({per})"

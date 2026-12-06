@@ -71,6 +71,7 @@ function Generate({ cid, cfg, onDone }: { cid: number; cfg: any; onDone: (m: str
   const [err, setErr] = useState<string | null>(null);
   const now = new Date();
   const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const [dctf, setDctf] = useState(true);
   const [periodo, setPeriodo] = useState(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`);
   const edit = can("esocial.gerar");
   const [compl, setCompl] = useState(false);
@@ -114,13 +115,16 @@ function Generate({ cid, cfg, onDone }: { cid: number; cfg: any; onDone: (m: str
             <Button variant="secondary" loading={busy === "S-1200"} onClick={() => gen("S-1200", { tipo: "S-1200", periodo })}>S-1200 Remuneração</Button>
             <Button variant="secondary" loading={busy === "S-1210"} onClick={() => gen("S-1210", { tipo: "S-1210", periodo })}>S-1210 Pagamentos</Button>
             <Button variant="secondary" onClick={() => setCompl(true)}>S-1280 Informações complementares</Button>
-            <Button variant="secondary" loading={busy === "S-1299"} onClick={() => gen("S-1299", { tipo: "S-1299", periodo })}>S-1299 Fechamento</Button>
+            <Button variant="secondary" loading={busy === "S-1299"} onClick={() => gen("S-1299", { tipo: "S-1299", periodo, transmitir_dctfweb: dctf })}>S-1299 Fechamento</Button>
+            <label className="flex items-center gap-1 text-sm text-slate-700"><input type="checkbox" checked={dctf} onChange={(e) => setDctf(e.target.checked)} /> Transmitir a DCTFWeb no fechamento</label>
             <Button variant="secondary" loading={busy === "S-1298"} onClick={() => { if (window.confirm(`Gerar a reabertura (S-1298) do período ${periodo}? Depois de corrigir, feche o período de novo (S-1299).`)) gen("S-1298", { tipo: "S-1298", periodo }); }}>S-1298 Reabertura</Button>
           </>}
         </div>
         <p className="mt-2 text-xs text-slate-500">O S-1200 usa os cálculos fechados com competência no período; o S-1210 usa os pagamentos feitos no mês (ex.: folha de março paga em abril entra no S-1210 de abril).
           Envie o fechamento (S-1299) depois que remuneração e pagamentos forem aceitos. Para corrigir um período já fechado, envie a reabertura (S-1298),
           retifique ou exclua os eventos na lista de Eventos e feche de novo.</p>
+        <p className="mt-1 text-xs text-slate-500">Com "Transmitir a DCTFWeb no fechamento", o S-1299 pede à Receita a transmissão imediata da DCTFWeb do período (campo transDCTFWeb,
+          o mesmo do portal do eSocial). O DARF continua sendo emitido na DCTFWeb, no e-CAC. Se a empresa também tiver EFD-Reinf no mês, confira a declaração no e-CAC.</p>
       </Card>
       {compl && <Complementary cid={cid} cfg={cfg} periodo={periodo} onClose={() => setCompl(false)} onDone={(m) => { setCompl(false); onDone(m); }} />}
     </div>
