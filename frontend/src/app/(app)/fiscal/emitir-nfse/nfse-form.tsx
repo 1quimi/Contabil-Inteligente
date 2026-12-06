@@ -1,6 +1,6 @@
 "use client";
 import { Eye, Mail, Search, Send } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Badge, Button, Card, Field, Input, Modal, Select, Textarea } from "@/components/ui";
 import { api } from "@/lib/api";
 import { cnpj, date, money } from "@/lib/format";
@@ -31,6 +31,7 @@ function blank(cfg: any) {
   };
 }
 
+const docMask = (v: string) => (v.length === 14 ? cnpj(v) : v.length === 11 ? `${v.slice(0, 3)}.${v.slice(3, 6)}.${v.slice(6, 9)}-${v.slice(9)}` : v);
 const br = (v: any) => (v === null || v === undefined || v === "" ? "" : String(v).replace(".", ","));
 
 /** Dados de uma nota anterior (ou do tomador) devolvidos pela API -> campos da tela. Competência e valor não são copiados. */
@@ -106,6 +107,13 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
   const [busy, setBusy] = useState<string | null>(null);
   const [loadNum, setLoadNum] = useState(cfg.ultima_nota ? String(cfg.ultima_nota) : "");
   const [prev, setPrev] = useState<any | null>(null);
+  const [tomMsg, setTomMsg] = useState<string | null>(null);
+  const [cepMsg, setCepMsg] = useState<string | null>(null);
+  const [busca, setBusca] = useState("");
+  const [sugestoes, setSugestoes] = useState<any[] | null>(null);
+  const lastDoc = useRef("");
+  const lastCep = useRef("");
+  const filledDoc = useRef("");  // CPF/CNPJ cujos dados estão na tela
   const o = cfg.opcoes;
   const p = cfg.prestador || {};
   const t = totals(f);
@@ -131,21 +139,79 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
 
   const loadNote = () => run("load", async () => {
     const d = await api(`/companies/${cid}/nfse/emissions/load?numero=${encodeURIComponent(loadNum)}`);
+    lastDoc.current = filledDoc.current = (d.tomador?.documento || "").replace(/\D/g, "");
+    lastCep.current = d.tomador?.endereco?.cep || "";
+    setTomMsg(null);
     setF((cur: any) => fromNote(cur, d));
     setInfo(`Dados da NFS-e nº ${d.origem.numero} (${date(d.origem.emissao)}) carregados. Confira competência, valor, descontos e retenções desta nota.`);
   });
-  const findTomador = () => run("tom", async () => {
-    const d = await api(`/companies/${cid}/nfse/tomador?documento=${encodeURIComponent(f.documento)}`);
-    setF((cur: any) => ({ ...cur, documento: d.documento, nome: d.nome || cur.nome, im: d.inscricao_municipal || cur.im, email: d.email || cur.email,
-      telefone: d.telefone || cur.telefone, ...(d.endereco ? { end: true, cep: d.endereco.cep || "", logradouro: d.endereco.logradouro || "", numero: d.endereco.numero || "",
-        complemento: d.endereco.complemento || "", bairro: d.endereco.bairro || "", cod_municipio: d.endereco.cod_municipio || "", municipio: "" } : {}) }));
-    setInfo(`Tomador preenchido a partir de: ${d.fonte}.`);
-  });
-  const findCep = () => run("cep", async () => {
-    const d = await api(`/companies/${cid}/cep/${encodeURIComponent(f.cep)}`);
-    setF((cur: any) => ({ ...cur, cep: d.cep, logradouro: d.logradouro || cur.logradouro, bairro: d.bairro || cur.bairro,
-      complemento: cur.complemento || d.complemento, cod_municipio: d.cod_municipio, municipio: `${d.municipio}/${d.uf}` }));
-  });
+  function fillTomador(d: any) {
+    lastDoc.current = filledDoc.current = (d.documento || "").replace(/\D/g, "");
+    if (d.endereco?.cep) lastCep.current = d.endereco.cep;
+    const e = d.endereco || {};
+    setF((cur: any) => ({ ...cur, tom: true, documento: d.documento, nome: d.nome || "", im: d.inscricao_municipal || "", email: d.email || "",
+      telefone: d.telefone || "", end: d.endereco ? true : cur.end, cep: e.cep || "", logradouro: e.logradouro || "", numero: e.numero || "",
+      complemento: e.complemento || "", bairro: e.bairro || "", cod_municipio: e.cod_municipio || "", municipio: e.municipio || "" }));
+    const extra = d.situacao_cadastral && d.situacao_cadastral !== "ATIVA" ? ` Atenção: situação cadastral ${d.situacao_cadastral}.` : "";
+    setTomMsg(`Preenchido a partir de: ${d.fonte}.${extra}`);
+  }
+
+  async function lookupTomador(documento: string) {
+    const digits = documento.replace(/\D/g, "");
+    lastDoc.current = digits;
+    setBusy("tom"); setTomMsg("Consultando...");
+    try { fillTomador(await api(`/companies/${cid}/nfse/tomador?documento=${digits}`)); }
+    catch (e: any) {
+      setTomMsg(e.message);
+      if (filledDoc.current && filledDoc.current !== digits) {  // não deixa na tela os dados do tomador anterior
+        filledDoc.current = "";
+        setF((cur: any) => ({ ...cur, nome: "", im: "", email: "", telefone: "", cep: "", logradouro: "", numero: "", complemento: "", bairro: "",
+          cod_municipio: "", municipio: "" }));
+      }
+    } finally { setBusy(null); }
+  }
+
+  // CPF/CNPJ completo: puxa os dados sozinho (notas emitidas, clientes e, para CNPJ, a Receita)
+  const doc = f.documento.replace(/\D/g, "");
+  useEffect(() => {
+    if ((doc.length === 11 || doc.length === 14) && doc !== lastDoc.current) {
+      const t = setTimeout(() => lookupTomador(doc), 400);
+      return () => clearTimeout(t);
+    }
+  }, [doc]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // CEP completo: puxa o endereço sozinho
+  const cepDigits = f.cep.replace(/\D/g, "");
+  useEffect(() => {
+    if (cepDigits.length !== 8 || cepDigits === lastCep.current) return;
+    const t = setTimeout(async () => {
+      lastCep.current = cepDigits; setCepMsg("Consultando...");
+      try {
+        const d = await api(`/companies/${cid}/cep/${cepDigits}`);
+        setF((cur: any) => ({ ...cur, cep: d.cep, logradouro: d.logradouro || cur.logradouro, bairro: d.bairro || cur.bairro,
+          complemento: cur.complemento || d.complemento, cod_municipio: d.cod_municipio, municipio: `${d.municipio}/${d.uf}` }));
+        setCepMsg(null);
+      } catch (e: any) { setCepMsg(e.message); }
+    }, 400);
+    return () => clearTimeout(t);
+  }, [cepDigits]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // lista de tomadores para escolher (notas emitidas e clientes)
+  useEffect(() => {
+    if (sugestoes === null) return;
+    const t = setTimeout(async () => {
+      try { setSugestoes((await api(`/companies/${cid}/nfse/tomadores?q=${encodeURIComponent(busca)}`)).tomadores); } catch { setSugestoes([]); }
+    }, 250);
+    return () => clearTimeout(t);
+  }, [busca, sugestoes === null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  function pickServico(i: string) {
+    const sv = cfg.servicos_usados?.[Number(i)];
+    if (!sv) return;
+    up({ c_trib_nac: sv.c_trib_nac || "", c_trib_mun: sv.c_trib_mun || "", c_nbs: sv.c_nbs || "", descricao: sv.descricao || f.descricao,
+      ...(sv.aliquota ? { aliquota: br(sv.aliquota) } : {}) });
+  }
+
   const preview = () => run("prev", async () => setPrev(await api(`/companies/${cid}/nfse/emissions/preview`, { body: body(f) })));
 
   function emit(sendMail: boolean) {
@@ -165,7 +231,6 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
     });
   }
 
-  const doc = f.documento.replace(/\D/g, "");
   return (
     <div className="space-y-4 text-sm">
       <Card title="Identificação da nota" actions={<Button variant="secondary" onClick={onClose}>Voltar à lista</Button>}>
@@ -205,19 +270,33 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
         </div>
         {f.tom && (
           <div className="grid gap-3 sm:grid-cols-6">
-            <Field label="CPF / CNPJ" className="sm:col-span-2">
-              <div className="flex gap-2"><Input value={f.documento} onChange={set("documento")} />
-                <Button variant="secondary" disabled={doc.length !== 11 && doc.length !== 14} loading={busy === "tom"} onClick={findTomador} title="Buscar nas notas emitidas e nos clientes"><Search size={16} /></Button></div>
+            <Field label="Escolher tomador" hint="Digite parte do nome ou do CPF/CNPJ: aparecem os tomadores das notas emitidas e os clientes cadastrados" className="relative sm:col-span-6">
+              <div className="relative">
+                <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <Input className="pl-9" placeholder="Buscar tomador..." value={busca} onChange={(e) => { setBusca(e.target.value); if (sugestoes === null) setSugestoes([]); }}
+                  onFocus={() => { if (sugestoes === null) setSugestoes([]); }} onBlur={() => setTimeout(() => setSugestoes(null), 200)} />
+                {sugestoes !== null && sugestoes.length > 0 && (
+                  <ul className="absolute z-20 mt-1 max-h-64 w-full overflow-auto rounded-lg border border-slate-200 bg-white shadow-lg">
+                    {sugestoes.map((t) => (
+                      <li key={t.documento}><button type="button" className="flex w-full justify-between gap-3 px-3 py-2 text-left hover:bg-slate-50"
+                        onMouseDown={(e) => e.preventDefault()} onClick={() => { setSugestoes(null); setBusca(""); lookupTomador(t.documento); }}>
+                        <span className="font-medium text-slate-800">{t.nome}</span>
+                        <span className="whitespace-nowrap text-xs text-slate-500">{docMask(t.documento)} · {t.fonte}</span></button></li>))}
+                  </ul>)}
+              </div>
+            </Field>
+            <Field label="CPF / CNPJ" className="sm:col-span-2" hint={busy === "tom" ? "Consultando..." : "Ao completar, os dados são puxados sozinhos"}>
+              <Input value={f.documento} onChange={set("documento")} />
             </Field>
             <Field label="Nome / razão social" className="sm:col-span-3"><Input value={f.nome} maxLength={300} onChange={set("nome")} /></Field>
             <Field label="Inscrição municipal"><Input value={f.im} maxLength={15} onChange={set("im")} /></Field>
+            {tomMsg && <p className={"text-xs sm:col-span-6 " + (tomMsg.startsWith("Preenchido") || tomMsg === "Consultando..." ? "text-emerald-700" : "text-amber-700")}>{tomMsg}</p>}
             <Field label="E-mail" className="sm:col-span-3"><Input type="email" value={f.email} maxLength={80} onChange={set("email")} /></Field>
             <Field label="Telefone" className="sm:col-span-2"><Input value={f.telefone} onChange={set("telefone")} /></Field>
             <label className="flex items-center gap-2 self-end pb-2"><input type="checkbox" checked={f.end} onChange={set("end")} /> Informar endereço</label>
             {f.end && <>
-              <Field label="CEP" className="sm:col-span-2">
-                <div className="flex gap-2"><Input value={f.cep} onChange={set("cep")} />
-                  <Button variant="secondary" disabled={f.cep.replace(/\D/g, "").length !== 8} loading={busy === "cep"} onClick={findCep} title="Buscar endereço pelo CEP"><Search size={16} /></Button></div>
+              <Field label="CEP" className="sm:col-span-2" hint={cepMsg || "Ao completar, o endereço é puxado sozinho"}>
+                <Input value={f.cep} onChange={set("cep")} />
               </Field>
               <Field label="Logradouro" className="sm:col-span-3"><Input value={f.logradouro} onChange={set("logradouro")} /></Field>
               <Field label="Número"><Input value={f.numero} onChange={set("numero")} /></Field>
@@ -232,6 +311,14 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
 
       <Card title="Serviço prestado">
         <div className="grid gap-3 sm:grid-cols-6">
+          {cfg.servicos_usados?.length > 0 && (
+            <Field label="Escolher serviço já emitido" className="sm:col-span-6">
+              <Select value="" onChange={(e) => pickServico(e.target.value)}>
+                <option value="">Selecione para preencher códigos e descrição...</option>
+                {cfg.servicos_usados.map((sv: any, i: number) => (
+                  <option key={i} value={i}>{sv.c_trib_nac}{sv.c_trib_mun ? `/${sv.c_trib_mun}` : ""} - {(sv.descricao || "").slice(0, 90)} ({sv.notas} nota{sv.notas > 1 ? "s" : ""})</option>))}
+              </Select>
+            </Field>)}
           <Field label="Código de tributação nacional" hint="6 dígitos (item, subitem e desdobro)"><Input value={f.c_trib_nac} maxLength={6} onChange={set("c_trib_nac")} /></Field>
           <Field label="Código municipal" hint="3 dígitos, se o município usar"><Input value={f.c_trib_mun} maxLength={3} onChange={set("c_trib_mun")} /></Field>
           <Field label="Código NBS" hint="9 dígitos (opcional)"><Input value={f.c_nbs} maxLength={9} onChange={set("c_nbs")} /></Field>

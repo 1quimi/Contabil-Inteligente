@@ -249,6 +249,7 @@ def _emit_cfg_out(ctx: CompanyCtx) -> dict:
             "municipio": ctx.company.codigo_municipio_ibge, "inscricao_municipal": ctx.company.inscricao_municipal,
             "pendencias": emi.problems(ctx.db, ctx.company, c),
             "ultima_nota": emi.last_number(ctx.db, ctx.company),
+            "servicos_usados": emi.services_used(ctx.db, ctx.company),
             "prestador": {"razao_social": co.razao_social, "nome_fantasia": co.nome_fantasia, "cnpj": co.cnpj,
                           "inscricao_municipal": co.inscricao_municipal, "logradouro": co.logradouro, "numero": co.numero,
                           "complemento": co.complemento, "bairro": co.bairro, "municipio": co.municipio, "uf": co.uf,
@@ -439,6 +440,11 @@ def create_emission(body: EmissionIn, ctx: CompanyCtx = Depends(require("fiscal.
 def load_emitted_note(numero: str, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
     """Carregar dados da nota fiscal: preenche a tela a partir de uma NFS-e já emitida (pelo número)."""
     return emi.load_note(ctx.db, ctx.company, numero)
+
+
+@router.get(P + "/nfse/tomadores")
+def search_tomadores(q: str = "", ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    return {"tomadores": emi.search_tomadores(ctx.db, ctx.company, q[:100])}
 
 
 @router.get(P + "/nfse/tomador")

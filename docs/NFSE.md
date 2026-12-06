@@ -68,10 +68,13 @@ A tela **Nova NFS-e** segue os blocos do formulário das prefeituras:
   copia tomador, serviço, códigos e tributação de uma nota já emitida e importada (competência, valor, descontos e
   retenções ficam em branco para a nova nota).
 - **Prestador**: dados do cadastro da empresa e regimes da configuração (somente leitura).
-- **Tomador**: identificado (CPF/CNPJ, IM, nome, e-mail, telefone e endereço) ou não identificado. A lupa do CPF/CNPJ
-  busca na última nota emitida para ele ou no cadastro de clientes; a lupa do CEP consulta o ViaCEP (serviço público
-  gratuito, precisa de internet) e traz também o código IBGE do município.
-- **Serviço**: códigos nacional, municipal e NBS, local da prestação (município do prestador, do tomador ou outro),
+- **Tomador**: identificado (CPF/CNPJ, IM, nome, e-mail, telefone e endereço) ou não identificado. Preenchimento
+  automático: **Escolher tomador** lista, enquanto se digita parte do nome ou do CPF/CNPJ, os tomadores das notas
+  emitidas e os clientes cadastrados. Ao completar o CPF/CNPJ, os dados vêm da última nota emitida para ele, do cadastro
+  de clientes ou, para CNPJ novo, da consulta pública da Receita (BrasilAPI, gratuita). Ao completar o CEP, o endereço
+  e o código IBGE vêm do ViaCEP. As duas consultas externas precisam de internet; sem ela, preencha à mão. CPF não tem
+  consulta pública.
+- **Serviço**: "Escolher serviço já emitido" preenche códigos e descrição das notas anteriores; códigos nacional, municipal e NBS, local da prestação (município do prestador, do tomador ou outro),
   descrição, valor, descontos incondicionado e condicionado e informações complementares.
 - **ISSQN**: operação tributável, imunidade (com o tipo) ou não incidência; retenção pelo tomador ou intermediário; alíquota.
 - **Tributação federal**: CST do PIS/COFINS, base, alíquotas e valores (calculados ao digitar, editáveis), tipo de

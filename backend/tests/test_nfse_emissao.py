@@ -294,3 +294,76 @@ def test_cep_lookup(admin, company, monkeypatch):
 
     monkeypatch.setattr(httpx, "get", boom)
     assert admin.get(f"{base}/14010100").status_code == 503
+
+
+class _Resp:
+    def __init__(self, status, data):
+        self.status_code, self.data = status, data
+
+    def json(self):
+        return self.data
+
+
+def test_tomador_autocomplete_and_receita(admin, company, monkeypatch):
+    import httpx
+    _setup(admin, company)
+    base = f"/api/companies/{company}"
+    r = admin.post(f"{base}/parties", json={"kind": "CLIENTE", "name": "Padaria Pão Bom Ltda", "document": "45.723.174/0001-10",
+                                             "email": "contato@paobom.com.br"})
+    assert r.status_code == 201, r.text
+    calls = []
+
+    def fake_get(url, timeout):
+        calls.append(url)
+        if "/cnpj/v1/45723174000110" in url:
+            return _Resp(200, {"razao_social": "PADARIA PAO BOM LTDA", "descricao_tipo_de_logradouro": "RUA", "logradouro": "SAO SEBASTIAO",
+                               "numero": "50", "complemento": "", "bairro": "CENTRO", "cep": "14015040", "municipio": "RIBEIRAO PRETO",
+                               "uf": "SP", "ddd_telefone_1": "1639990000", "email": None})
+        if "/cnpj/v1/06990590000123" in url:
+            return _Resp(200, {"razao_social": "EMPRESA PUBLICA SA", "logradouro": "AV BRASIL", "numero": "1", "bairro": "JARDIM",
+                               "cep": "01430001", "codigo_municipio_ibge": 3550308, "municipio": "SAO PAULO", "uf": "SP",
+                               "descricao_situacao_cadastral": "ATIVA", "email": "NFE@EMPRESA.COM.BR"})
+        if "viacep" in url and "14015040" in url:
+            return _Resp(200, {"logradouro": "Rua São Sebastião", "bairro": "Centro", "localidade": "Ribeirão Preto", "uf": "SP", "ibge": "3543402"})
+        return _Resp(404, {"message": "não encontrado"})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    # lista para escolher: por nome e por começo do CNPJ
+    assert [t["nome"] for t in admin.get(f"{base}/nfse/tomadores", params={"q": "pão"}).json()["tomadores"]] == ["Padaria Pão Bom Ltda"]
+    assert admin.get(f"{base}/nfse/tomadores", params={"q": "45.723"}).json()["tomadores"][0]["documento"] == "45723174000110"
+    assert admin.get(f"{base}/nfse/tomadores", params={"q": "zzz"}).json()["tomadores"] == []
+    # cliente cadastrado: nome e e-mail do cadastro, endereço da Receita (IBGE pelo CEP)
+    t = admin.get(f"{base}/nfse/tomador", params={"documento": "45723174000110"}).json()
+    assert t["nome"] == "Padaria Pão Bom Ltda" and t["email"] == "contato@paobom.com.br" and t["telefone"] == "1639990000"
+    assert t["endereco"]["logradouro"] == "RUA SAO SEBASTIAO" and t["endereco"]["cod_municipio"] == "3543402"
+    # CNPJ que não está no sistema: vem da Receita
+    t = admin.get(f"{base}/nfse/tomador", params={"documento": "06.990.590/0001-23"}).json()
+    assert t["nome"] == "EMPRESA PUBLICA SA" and t["fonte"].startswith("Receita") and t["email"] == "nfe@empresa.com.br"
+    assert t["endereco"]["cod_municipio"] == "3550308" and t["endereco"]["cep"] == "01430001"
+    assert admin.get(f"{base}/nfse/tomador", params={"documento": "11222333000181"}).status_code == 404
+    # CPF não tem consulta pública
+    r = admin.get(f"{base}/nfse/tomador", params={"documento": "529.982.247-25"})
+    assert r.status_code == 404 and "CPF" in r.json()["detail"]
+
+    def offline(url, timeout):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    assert admin.get(f"{base}/nfse/tomador", params={"documento": "06990590000123"}).status_code == 503
+    # sem internet o cliente cadastrado continua vindo, só sem endereço
+    t = admin.get(f"{base}/nfse/tomador", params={"documento": "45723174000110"}).json()
+    assert t["nome"] == "Padaria Pão Bom Ltda" and t["endereco"] is None
+
+
+def test_services_used_in_config(admin, company, monkeypatch):
+    _setup(admin, company)
+
+    def fake_post(self, url, body, headers, ca_bundle, timeout=120):
+        dps = _ungz(json.loads(body)["dpsXmlGZipB64"])
+        return HttpResult(201, json.dumps({"chaveAcesso": CHAVE, "nfseXmlGZipB64": _gz(_nfse_xml(dps))}))
+
+    monkeypatch.setattr(certs.PfxSigner, "post", fake_post)
+    assert admin.post(f"/api/companies/{company}/nfse/emissions", json={**EMISSAO, "c_trib_mun": "001"}).status_code == 201
+    cfg = admin.get(f"/api/companies/{company}/nfse/emit-config").json()
+    assert cfg["servicos_usados"] == [{"c_trib_nac": "171901", "c_trib_mun": "001", "c_nbs": None,
+                                       "descricao": "Honorários contábeis de novembro/2026", "aliquota": None, "notas": 1}]

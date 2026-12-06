@@ -23,7 +23,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from lxml import etree
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -534,8 +534,66 @@ def load_note(db: Session, company: Company, numero: str) -> dict:
     return {"origem": {"numero": d.numero, "chave": d.chave, "emissao": d.emissao, "situacao": d.situacao}, **form_from_xml(d.xml)}
 
 
+def search_tomadores(db: Session, company: Company, q: str, limit: int = 15) -> list[dict]:
+    """Tomadores para escolher na tela: os das notas já emitidas e os clientes cadastrados, por nome ou CPF/CNPJ."""
+    from app.models import Party, PartyKind
+    q = (q or "").strip()
+    digits = only_digits(q)
+    out: dict[str, dict] = {}
+    stmt = (select(NfseDocument.tomador_doc, NfseDocument.tomador_nome, func.max(NfseDocument.emissao))
+            .where(NfseDocument.company_id == company.id, NfseDocument.direcao == "EMITIDA", NfseDocument.tomador_doc.is_not(None))
+            .group_by(NfseDocument.tomador_doc, NfseDocument.tomador_nome).order_by(func.max(NfseDocument.emissao).desc().nullslast()))
+    is_doc = bool(digits) and not any(ch.isalpha() for ch in q)
+    if q:
+        stmt = stmt.where(NfseDocument.tomador_doc.startswith(digits) if is_doc else NfseDocument.tomador_nome.ilike(f"%{q}%"))
+    for doc, nome, _ in db.execute(stmt.limit(limit * 2)):
+        out.setdefault(doc, {"documento": doc, "nome": nome, "fonte": "notas emitidas"})
+    ps = select(Party).where(Party.company_id == company.id, Party.is_active.is_(True), Party.document.is_not(None),
+                             Party.kind.in_((PartyKind.CLIENTE, PartyKind.AMBOS)))
+    if q:
+        ps = ps.where(Party.document.startswith(digits) if is_doc else Party.name.ilike(f"%{q}%"))
+    for p in db.scalars(ps.order_by(Party.name).limit(limit)):
+        out.setdefault(p.document, {"documento": p.document, "nome": p.name, "fonte": "clientes"})
+    return list(out.values())[:limit]
+
+
+def lookup_cnpj(cnpj: str) -> dict:
+    """Dados públicos do CNPJ (Receita Federal) pela BrasilAPI, serviço gratuito. O código IBGE vem do CEP quando faltar."""
+    import httpx
+    try:
+        r = httpx.get(f"https://brasilapi.com.br/api/cnpj/v1/{cnpj}", timeout=15)
+        data = r.json() if r.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        raise DomainError("Não foi possível consultar o CNPJ na Receita agora (sem conexão com a BrasilAPI). Preencha os dados.",
+                          status_code=503) from None
+    if r.status_code == 404 or (data is not None and not data.get("razao_social")):
+        raise DomainError("CNPJ não encontrado na base pública da Receita. Preencha os dados.", status_code=404)
+    if data is None:
+        raise DomainError(f"A consulta pública de CNPJ respondeu HTTP {r.status_code}. Tente de novo ou preencha os dados.",
+                          status_code=503)
+    tipo = (data.get("descricao_tipo_de_logradouro") or "").strip()
+    lgr = (data.get("logradouro") or "").strip()
+    if tipo and not lgr.upper().startswith(tipo.upper()):
+        lgr = f"{tipo} {lgr}".strip()
+    cep = only_digits(str(data.get("cep") or ""))
+    ibge = only_digits(str(data.get("codigo_municipio_ibge") or ""))
+    if len(ibge) != 7 and len(cep) == 8:
+        try:
+            ibge = lookup_cep(cep)["cod_municipio"]
+        except DomainError:
+            ibge = ""
+    fone = only_digits(str(data.get("ddd_telefone_1") or ""))
+    end = {"cep": cep, "logradouro": lgr, "numero": (data.get("numero") or "").strip(), "complemento": (data.get("complemento") or "").strip(),
+           "bairro": (data.get("bairro") or "").strip(), "cod_municipio": ibge,
+           "municipio": f"{(data.get('municipio') or '').title()}/{data.get('uf') or ''}".strip("/")} if lgr and len(cep) == 8 else None
+    return {"fonte": "Receita Federal (consulta pública)", "documento": cnpj, "nome": data.get("razao_social"),
+            "nome_fantasia": data.get("nome_fantasia") or None, "situacao_cadastral": data.get("descricao_situacao_cadastral"),
+            "email": (data.get("email") or "").strip().lower() or None, "telefone": fone or None, "inscricao_municipal": None,
+            "endereco": end}
+
+
 def find_tomador(db: Session, company: Company, documento: str) -> dict:
-    """Dados do tomador pela última nota emitida para ele (ou pelo cadastro de clientes)."""
+    """Dados do tomador: última nota emitida para ele, cadastro de clientes e, para CNPJ, a consulta pública da Receita."""
     from app.models import Party
     doc = only_digits(documento)
     if not ((len(doc) == 14 and valid_cnpj(doc)) or (len(doc) == 11 and valid_cpf(doc))):
@@ -548,9 +606,40 @@ def find_tomador(db: Session, company: Company, documento: str) -> dict:
             return {"fonte": f"NFS-e nº {d.numero}", **t}
     p = db.scalar(select(Party).where(Party.company_id == company.id, Party.document == doc))
     if p is not None:
-        return {"fonte": "cadastro de clientes", "documento": doc, "nome": p.name, "email": p.email, "telefone": p.phone,
-                "inscricao_municipal": None, "endereco": None}
-    raise DomainError("Tomador não encontrado nas notas nem no cadastro de clientes: preencha os dados.", status_code=404)
+        out = {"fonte": "cadastro de clientes", "documento": doc, "nome": p.name, "email": p.email, "telefone": p.phone,
+               "inscricao_municipal": None, "endereco": None}
+        if len(doc) == 14:  # completa o endereço com a Receita, se der
+            try:
+                rf = lookup_cnpj(doc)
+                out.update(endereco=rf["endereco"], email=out["email"] or rf["email"], telefone=out["telefone"] or rf["telefone"],
+                           fonte="cadastro de clientes + Receita Federal")
+            except DomainError:
+                pass
+        return out
+    if len(doc) == 14:
+        return lookup_cnpj(doc)
+    raise DomainError("CPF não encontrado nas notas nem nos clientes (CPF não tem consulta pública): preencha os dados.",
+                      status_code=404)
+
+
+def services_used(db: Session, company: Company, limit: int = 200) -> list[dict]:
+    """Serviços das últimas notas emitidas (códigos e descrição), para escolher na tela."""
+    seen: dict[tuple, dict] = {}
+    for x in db.scalars(_emitted_docs(db, company).where(NfseDocument.situacao == "NORMAL")
+                        .order_by(NfseDocument.emissao.desc().nullslast()).limit(limit)):
+        try:
+            f = form_from_xml(x.xml)
+        except (DomainError, etree.XMLSyntaxError):
+            continue
+        if not f.get("c_trib_nac"):
+            continue
+        key = (f["c_trib_nac"], f.get("c_trib_mun"), f.get("c_nbs"))
+        if key in seen:
+            seen[key]["notas"] += 1
+        else:
+            seen[key] = {"c_trib_nac": f["c_trib_nac"], "c_trib_mun": f.get("c_trib_mun"), "c_nbs": f.get("c_nbs"),
+                         "descricao": f.get("descricao"), "aliquota": f.get("aliquota"), "notas": 1}
+    return list(seen.values())[:30]
 
 
 def lookup_cep(cep: str) -> dict:
