@@ -520,6 +520,9 @@ def create_run(db: Session, company_id: int, user: User, kind: RunKind, competen
         competence = end.replace(day=1)
         params = {"employee_id": emp.id, "data_desligamento": end.isoformat(), "tipo": params["tipo"],
                   "aviso": params.get("aviso") or "INDENIZADO"}
+    replicate = bool(params.get("replicar")) and kind == RunKind.MENSAL
+    if kind in (RunKind.MENSAL, RunKind.DECIMO_PRIMEIRA, RunKind.DECIMO_SEGUNDA):
+        params = {}
     run = PayrollRun(company_id=company_id, kind=kind, competence=competence, payment_date=payment_date,
                      status=RunStatus.RASCUNHO, params=params, created_by=user.id)
     db.add(run)
@@ -527,8 +530,14 @@ def create_run(db: Session, company_id: int, user: User, kind: RunKind, competen
     emps = [emp] if emp else eligible_employees(db, run)
     if not emps:
         raise DomainError("Nenhum funcionário elegível para este cálculo.")
+    copied: dict = {}
+    if replicate:
+        from app.services.payroll_import import previous_inputs
+        copied = previous_inputs(db, db.get(Company, company_id), competence, emps)
+        run.params = {"replicada": {"origem": copied["origem"], "competencia": copied["competencia"],
+                                    "funcionarios": len(copied["por_funcionario"]), "avisos": copied["avisos"][:50]}}
     for e in emps:
-        db.add(Payslip(run_id=run.id, employee_id=e.id, inputs={}))
+        db.add(Payslip(run_id=run.id, employee_id=e.id, inputs=(copied.get("por_funcionario") or {}).get(e.id) or {}))
     db.flush()
     recalc(db, run)
     audit(db, user, "folha.criar", "payroll_run", run.id, company_id=company_id,

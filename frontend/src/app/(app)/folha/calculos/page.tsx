@@ -70,7 +70,7 @@ function NewRun({ cid, onClose, onDone }: { cid: number; onClose: () => void; on
   const emps = useData<any[]>(() => api(`/companies/${cid}/employees`), [cid]);
   const now = today();
   const [f, setF] = useState<any>({ kind: "MENSAL", month: now.slice(0, 7), payment_date: nextMonth5(now.slice(0, 7)), employee_id: "",
-    inicio: now, dias: "30", abono_dias: "0", data_desligamento: now, tipo: "SEM_JUSTA_CAUSA", aviso: "INDENIZADO" });
+    inicio: now, dias: "30", abono_dias: "0", data_desligamento: now, tipo: "SEM_JUSTA_CAUSA", aviso: "INDENIZADO", replicar: true });
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
@@ -81,6 +81,7 @@ function NewRun({ cid, onClose, onDone }: { cid: number; onClose: () => void; on
     setErr(null); setBusy(true);
     const body: any = { kind: f.kind, payment_date: f.payment_date, params: {} };
     if (!perEmployee) body.competence = `${f.month}-01`;
+    if (f.kind === "MENSAL") body.params = { replicar: f.replicar };
     if (f.kind === "FERIAS") body.params = { employee_id: Number(f.employee_id), inicio: f.inicio, dias: Number(f.dias), abono_dias: Number(f.abono_dias) };
     if (f.kind === "RESCISAO") body.params = { employee_id: Number(f.employee_id), data_desligamento: f.data_desligamento, tipo: f.tipo, aviso: f.aviso };
     try { onDone(await api(`/companies/${cid}/payroll-runs`, { body })); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
@@ -93,6 +94,14 @@ function NewRun({ cid, onClose, onDone }: { cid: number; onClose: () => void; on
         <Field label="Tipo de cálculo"><Select value={f.kind} onChange={set("kind")}>{Object.entries(RUN_KINDS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
         {!perEmployee && <Field label="Competência" hint={f.kind === "DECIMO_SEGUNDA" ? "A 2ª parcela é da competência de dezembro." : f.kind === "DECIMO_PRIMEIRA" ? "Paga até 30 de novembro; os avos contam até o mês escolhido." : undefined}>
           <Input type="month" value={f.month} onChange={set("month")} /></Field>}
+        {f.kind === "MENSAL" && (
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" className="mt-1" checked={f.replicar} onChange={(e) => setF({ ...f, replicar: e.target.checked })} />
+            <span>Replicar a folha anterior
+              <span className="block text-xs text-slate-500">Copia horas extras, faltas, vale-transporte, adiantamento e demais rubricas do último cálculo mensal
+                do sistema ou, se não houver, da última folha importada do eSocial. Salário, pró-labore, INSS e IRRF são recalculados. Confira os valores que mudam de um mês para o outro.</span></span>
+          </label>
+        )}
         {perEmployee && <Field label="Empregado"><Select value={f.employee_id} onChange={set("employee_id")}><option value="">Selecione</option>
           {empregados.map((e) => <option key={e.id} value={e.id}>{e.matricula} · {e.nome}</option>)}</Select></Field>}
         {f.kind === "FERIAS" && (
@@ -155,6 +164,15 @@ function RunDetail({ cid, id, onClose, onMessage }: { cid: number; id: number; o
             {r.parametros.funcionario && <span>{r.parametros.funcionario}{r.parametros.tipo_nome && ` · ${r.parametros.tipo_nome}`}</span>}
             {r.lancamento && <span className="text-slate-600">Contabilizado no lançamento nº {r.lancamento}</span>}
           </div>
+          {r.parametros.replicada && (
+            <Alert tone={r.parametros.replicada.funcionarios ? "blue" : "amber"}>
+              {r.parametros.replicada.funcionarios
+                ? <>Lançamentos de {r.parametros.replicada.funcionarios} funcionário(s) copiados da folha de {r.parametros.replicada.competencia}
+                  {r.parametros.replicada.origem === "ESOCIAL" ? " importada do eSocial" : " calculada no sistema"}. Confira horas extras, faltas e adiantamentos antes de fechar.</>
+                : <>Não havia folha anterior (calculada no sistema ou importada do eSocial) para replicar: informe os lançamentos de cada funcionário.</>}
+              {r.parametros.replicada.avisos?.length > 0 && <ul className="mt-1 list-disc pl-4 text-xs">{r.parametros.replicada.avisos.map((a: string, i: number) => <li key={i}>Não copiado: {a}</li>)}</ul>}
+            </Alert>
+          )}
           <div className="grid gap-2 sm:grid-cols-4">
             <Tot k="Proventos" v={r.totais.proventos} /><Tot k="Descontos" v={r.totais.descontos} /><Tot k="Líquido a pagar" v={r.totais.liquido} />
             <Tot k="INSS retido" v={r.totais.inss_empregados} /><Tot k="IRRF retido" v={r.totais.irrf} />

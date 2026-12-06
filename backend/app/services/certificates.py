@@ -188,6 +188,10 @@ class Signer:
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
         raise NotImplementedError
 
+    def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
+        """GET com TLS mútuo (APIs REST, como a distribuição de NFS-e do Ambiente Nacional)."""
+        raise NotImplementedError
+
 
 class PfxSigner(Signer):
     def __init__(self, certificate: Certificate):
@@ -208,6 +212,18 @@ class PfxSigner(Signer):
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         import httpx
 
+        with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
+            r = client.post(url, content=body, headers=headers)
+        return HttpResult(r.status_code, r.text)
+
+    def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
+        import httpx
+
+        with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
+            r = client.get(url, headers={"Accept": "application/json"})
+        return HttpResult(r.status_code, r.text)
+
+    def _tls(self, ca_bundle: str | None) -> ssl.SSLContext:
         ctx = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
         if ca_bundle:
             ctx.load_default_certs()
@@ -220,9 +236,7 @@ class PfxSigner(Signer):
             keyfile.write_bytes(self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
                                                        serialization.BestAvailableEncryption(pw)))
             ctx.load_cert_chain(str(certfile), str(keyfile), password=pw)
-        with httpx.Client(verify=ctx, timeout=timeout) as client:
-            r = client.post(url, content=body, headers=headers)
-        return HttpResult(r.status_code, r.text)
+        return ctx
 
 
 class WindowsSigner(Signer):
@@ -236,6 +250,10 @@ class WindowsSigner(Signer):
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         res = _powershell("enviar", {"impressao": self.certificate.thumbprint, "url": url, "corpo": body.decode("utf-8"),
                                      "soapAction": headers.get("SOAPAction", ""), "timeoutMs": timeout * 1000}, timeout + 30)
+        return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
+
+    def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
+        res = _powershell("obter", {"impressao": self.certificate.thumbprint, "url": url, "timeoutMs": timeout * 1000}, timeout + 30)
         return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
 
 

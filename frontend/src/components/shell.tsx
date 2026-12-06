@@ -3,7 +3,7 @@ import {
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
-  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send,
+  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send, Receipt, Percent,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -42,6 +42,10 @@ const NAV: { group: string; items: Item[] }[] = [
     { href: "/folha/calculos", label: "Cálculos da folha", icon: Calculator, perm: "folha.ver" },
     { href: "/folha/tabelas", label: "Tabelas INSS e IRRF", icon: Table2, perm: "folha.ver" },
     { href: "/folha/configuracao", label: "Configuração", icon: Settings2, perm: "folha.ver" },
+  ] },
+  { group: "Fiscal", items: [
+    { href: "/fiscal/nfse", label: "NFS-e (Ambiente Nacional)", icon: Receipt, perm: "fiscal.ver" },
+    { href: "/fiscal/fator-r", label: "Fator R", icon: Percent, perm: "fiscal.ver" },
   ] },
   { group: "eSocial", items: [
     { href: "/esocial", label: "Eventos e envio", icon: Send, perm: "esocial.ver" },
