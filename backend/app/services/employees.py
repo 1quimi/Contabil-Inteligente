@@ -117,12 +117,19 @@ def change_contract(db: Session, emp: Employee, user: User, d: date, salary: Dec
     return emp
 
 
-def set_leave(db: Session, emp: Employee, user: User, d: date, on_leave: bool, reason: str) -> Employee:
+def set_leave(db: Session, emp: Employee, user: User, d: date, on_leave: bool, reason: str,
+              cod_mot_afast: str | None = None) -> Employee:
     if emp.status == EmployeeStatus.DESLIGADO:
         raise DomainError("Funcionário desligado.")
     if not reason or len(reason.strip()) < 3:
         raise DomainError("Informe o motivo.")
+    data = {}
+    if on_leave and cod_mot_afast:
+        from app.services.esocial import MOTIVOS_AFAST
+        if cod_mot_afast not in MOTIVOS_AFAST:
+            raise DomainError("Motivo de afastamento do eSocial inválido.")
+        data["cod_mot_afast"] = cod_mot_afast
     emp.status = EmployeeStatus.AFASTADO if on_leave else EmployeeStatus.ATIVO
-    add_event(db, emp, d, "AFASTAMENTO" if on_leave else "RETORNO", reason.strip(), {}, user)
+    add_event(db, emp, d, "AFASTAMENTO" if on_leave else "RETORNO", reason.strip(), data, user)
     audit(db, user, "funcionario.afastamento" if on_leave else "funcionario.retorno", "employee", emp.id, company_id=emp.company_id)
     return emp

@@ -121,7 +121,7 @@ function EmployeeForm({ cid, emp, onClose, onDone }: { cid: number; emp?: any; o
 
 function EmployeeDetail({ cid, id, canEdit, onClose, onChanged }: { cid: number; id: number; canEdit: boolean; onClose: () => void; onChanged: (m: string) => void }) {
   const d = useData<any>(() => api(`/companies/${cid}/employees/${id}`), [cid, id]);
-  const [mode, setMode] = useState<null | "edit" | "contract" | "leave" | "dep">(null);
+  const [mode, setMode] = useState<null | "edit" | "contract" | "leave" | "dep" | "esocial">(null);
   const [dep, setDep] = useState<any | null>(null);
   const e = d.data;
   const done = (m: string) => { setMode(null); setDep(null); d.refresh(); onChanged(m); };
@@ -158,10 +158,12 @@ function EmployeeDetail({ cid, id, canEdit, onClose, onChanged }: { cid: number;
               <Button variant="secondary" onClick={() => setMode("contract")}>Alteração contratual</Button>
               <Button variant="secondary" onClick={() => setMode("leave")}>{e.situacao === "AFASTADO" ? "Registrar retorno" : "Registrar afastamento"}</Button>
               {e.tipo === "EMPREGADO" && <Button variant="secondary" onClick={() => { setDep(null); setMode("dep"); }}>Adicionar dependente</Button>}
+              {e.tipo === "EMPREGADO" && <Button variant="secondary" onClick={() => setMode("esocial")}>Dados do eSocial</Button>}
             </div>
           )}
           {mode === "contract" && <ContractChange cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
           {mode === "leave" && <Leave cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
+          {mode === "esocial" && <EsocialData cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
           {mode === "dep" && <DependentForm cid={cid} e={e} dep={dep} onCancel={() => setMode(null)} onDone={done} />}
           {e.tipo === "EMPREGADO" && (
             <div>
@@ -236,16 +238,74 @@ function ContractChange({ cid, e, onCancel, onDone }: { cid: number; e: any; onC
 
 function Leave({ cid, e, onCancel, onDone }: { cid: number; e: any; onCancel: () => void; onDone: (m: string) => void }) {
   const back = e.situacao === "AFASTADO";
-  const [f, setF] = useState({ date: today(), reason: "" });
+  const [f, setF] = useState({ date: today(), reason: "", cod_mot_afast: "" });
   const s = useSubmit(onDone);
   return (
     <Box title={back ? "Retorno de afastamento" : "Afastamento"} err={s.err} busy={s.busy} onCancel={onCancel}
-      onSave={() => s.run(() => api(`/companies/${cid}/employees/${e.id}/leave`, { body: { ...f, afastado: !back } }), back ? "Retorno registrado." : "Afastamento registrado.")}>
+      onSave={() => s.run(() => api(`/companies/${cid}/employees/${e.id}/leave`, { body: { ...f, cod_mot_afast: back ? null : f.cod_mot_afast || null, afastado: !back } }), back ? "Retorno registrado." : "Afastamento registrado.")}>
       <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Data"><Input type="date" value={f.date} onChange={(ev) => setF({ ...f, date: ev.target.value })} /></Field>
-        <Field label="Motivo" className="sm:col-span-3"><Input value={f.reason} onChange={(ev) => setF({ ...f, reason: ev.target.value })} /></Field>
+        <Field label="Descrição" className="sm:col-span-3"><Input value={f.reason} onChange={(ev) => setF({ ...f, reason: ev.target.value })} /></Field>
+        {!back && e.tipo === "EMPREGADO" && (
+          <Field label="Motivo no eSocial (Tabela 18)" className="sm:col-span-4" hint="Necessário para gerar o evento S-2230.">
+            <Select value={f.cod_mot_afast} onChange={(ev) => setF({ ...f, cod_mot_afast: ev.target.value })}>
+              <option value="">Não informar agora</option>
+              {Object.entries(MOTIVOS_AFAST).map(([k, v]) => <option key={k} value={k}>{k} · {v}</option>)}
+            </Select>
+          </Field>
+        )}
       </div>
       {!back && <p className="text-xs text-slate-500">Os dias sem salário no mês devem ser lançados como faltas na folha mensal.</p>}
+    </Box>
+  );
+}
+
+const MOTIVOS_AFAST: Record<string, string> = {
+  "01": "Acidente/doença do trabalho", "03": "Acidente/doença não relacionada ao trabalho",
+  "07": "Licença para acompanhamento de membro da família enfermo", "15": "Gozo de férias",
+  "17": "Licença maternidade", "21": "Licença não remunerada ou suspensão contratual",
+};
+const RACA: Record<string, string> = { "1": "Branca", "2": "Preta", "3": "Parda", "4": "Amarela", "5": "Indígena", "6": "Não informado" };
+const EST_CIV: Record<string, string> = { "1": "Solteiro(a)", "2": "Casado(a)", "3": "Divorciado(a)", "4": "Separado(a)", "5": "Viúvo(a)" };
+const GRAU: Record<string, string> = {
+  "01": "Analfabeto", "02": "Até o 5º ano incompleto", "03": "5º ano completo", "04": "6º ao 9º ano incompleto",
+  "05": "Fundamental completo", "06": "Médio incompleto", "07": "Médio completo", "08": "Superior incompleto",
+  "09": "Superior completo", "10": "Pós-graduação", "11": "Mestrado", "12": "Doutorado",
+};
+const JORNADA: Record<string, string> = {
+  "2": "Jornada 12x36", "3": "Jornada com horário diário fixo e folga variável", "4": "Horário diário fixo e folga fixa (domingo)",
+  "5": "Horário diário fixo e folga fixa (exceto domingo)", "6": "Horário diário fixo e folga fixa (outro dia)",
+  "7": "Turno ininterrupto de revezamento", "9": "Demais tipos de jornada",
+};
+
+function EsocialData({ cid, e, onCancel, onDone }: { cid: number; e: any; onCancel: () => void; onDone: (m: string) => void }) {
+  const d = e.esocial || {};
+  const [f, setF] = useState<any>({ sexo: "", raca_cor: "", est_civ: "", grau_instr: "", logradouro: "", numero: "", complemento: "", bairro: "",
+    cep: "", cod_municipio: "", uf: "", telefone: "", tp_jornada: "9", dsc_jorn: "", cnpj_sindicato: "", ...d });
+  const s = useSubmit(onDone);
+  const set = (k: string) => (ev: any) => setF({ ...f, [k]: ev.target.value });
+  const opts = (m: Record<string, string>) => [<option key="" value="">Selecione</option>, ...Object.entries(m).map(([k, v]) => <option key={k} value={k}>{v}</option>)];
+  return (
+    <Box title="Dados exigidos pelo eSocial (S-2200)" err={s.err} busy={s.busy} onCancel={onCancel}
+      onSave={() => s.run(() => api(`/companies/${cid}/employees/${e.id}/esocial`, { method: "PUT", body: f }), "Dados do eSocial salvos.")}>
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Field label="Sexo"><Select value={f.sexo} onChange={set("sexo")}>{opts({ M: "Masculino", F: "Feminino" })}</Select></Field>
+        <Field label="Raça/cor"><Select value={f.raca_cor} onChange={set("raca_cor")}>{opts(RACA)}</Select></Field>
+        <Field label="Estado civil"><Select value={f.est_civ} onChange={set("est_civ")}>{opts(EST_CIV)}</Select></Field>
+        <Field label="Grau de instrução"><Select value={f.grau_instr} onChange={set("grau_instr")}>{opts(GRAU)}</Select></Field>
+        <Field label="Logradouro" className="sm:col-span-2"><Input value={f.logradouro} onChange={set("logradouro")} /></Field>
+        <Field label="Número"><Input value={f.numero} onChange={set("numero")} /></Field>
+        <Field label="Complemento"><Input value={f.complemento} onChange={set("complemento")} /></Field>
+        <Field label="Bairro"><Input value={f.bairro} onChange={set("bairro")} /></Field>
+        <Field label="CEP"><Input value={f.cep} onChange={set("cep")} /></Field>
+        <Field label="Município (código IBGE)" hint="7 dígitos"><Input value={f.cod_municipio} onChange={set("cod_municipio")} /></Field>
+        <Field label="UF"><Input value={f.uf} maxLength={2} onChange={set("uf")} /></Field>
+        <Field label="Telefone"><Input value={f.telefone} onChange={set("telefone")} /></Field>
+        <Field label="Tipo de jornada" className="sm:col-span-3"><Select value={f.tp_jornada} onChange={set("tp_jornada")}>{Object.entries(JORNADA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
+        <Field label="Descrição da jornada" className="sm:col-span-4"><Input value={f.dsc_jorn} onChange={set("dsc_jorn")} placeholder="Ex.: segunda a sexta, das 8h às 17h, com 1h de intervalo" /></Field>
+        <Field label="CNPJ do sindicato" hint="Em branco: o da configuração do eSocial"><Input value={f.cnpj_sindicato} onChange={set("cnpj_sindicato")} /></Field>
+      </div>
+      <p className="text-xs text-slate-500">Nascimento, CPF, cargo, CBO e salário vêm do cadastro principal; os dependentes precisam de data de nascimento.</p>
     </Box>
   );
 }

@@ -1,0 +1,245 @@
+"""Certificados digitais A1: leitura, guarda criptografada, assinatura XMLDSig e conexão TLS mútua.
+
+Duas origens:
+- PFX: o arquivo .pfx/.p12 enviado pelo usuário fica criptografado no banco (Fernet), junto com a senha. A chave
+  privada só é aberta na memória do servidor local no momento de assinar ou transmitir.
+- WINDOWS: certificado já instalado no Windows do usuário (repositório "Pessoal" - CurrentUser\\My, o mesmo usado
+  pelo Chrome e pelo Edge). O sistema guarda apenas a impressão digital; assinatura e transmissão são feitas pelo
+  próprio Windows (.NET via PowerShell), então a chave privada nunca sai do repositório do Windows.
+
+Em nenhum caso a senha, o arquivo ou a chave vão para o navegador ou para logs.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import re
+import secrets
+import shutil
+import ssl
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import pkcs12
+from sqlalchemy.orm import Session
+
+from app.models import Certificate, CertificateUse, CertSource, User
+from app.services.common import DomainError
+
+PS_SCRIPT = Path(__file__).resolve().parent.parent / "esocial" / "certificado_windows.ps1"
+OID_CPF = "2.16.76.1.3.1"  # ICP-Brasil: dados do titular PF (nascimento + CPF...)
+OID_CNPJ = "2.16.76.1.3.3"  # ICP-Brasil: CNPJ da PJ
+C14N = "http://www.w3.org/TR/2001/REC-xml-c14n-20010315"
+
+
+# ------------------------------------------------------------------ leitura
+
+def _other_names(cert: x509.Certificate) -> dict[str, bytes]:
+    out = {}
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return out
+    for n in san:
+        if isinstance(n, x509.OtherName):
+            v = n.value
+            # valor DER: OCTET STRING/UTF8/PrintableString; pega só os bytes de conteúdo
+            if len(v) > 2 and v[1] < 0x80:
+                v = v[2:]
+            out[n.type_id.dotted_string] = v
+    return out
+
+
+def holder_doc(cert: x509.Certificate) -> str | None:
+    """CNPJ (e-CNPJ) ou CPF (e-CPF) do titular, pelos campos ICP-Brasil; na falta, pelo nome comum (NOME:DOC)."""
+    on = _other_names(cert)
+    if OID_CNPJ in on:
+        d = re.sub(r"[^0-9A-Za-z]", "", on[OID_CNPJ].decode("latin-1"))
+        if len(d) >= 14:
+            return d[:14].upper()
+    if OID_CPF in on:
+        d = re.sub(r"\D", "", on[OID_CPF].decode("latin-1"))
+        if len(d) >= 19:
+            return d[8:19]
+    cn = _cn(cert)
+    m = re.search(r":(\d{14}|\d{11})$", cn)
+    return m.group(1) if m else None
+
+
+def _cn(cert: x509.Certificate) -> str:
+    attrs = cert.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)
+    return attrs[0].value if attrs else cert.subject.rfc4514_string()
+
+
+def describe(cert: x509.Certificate) -> dict:
+    cn = _cn(cert)
+    return {
+        "subject": cert.subject.rfc4514_string()[:500], "holder_name": cn.split(":")[0][:200], "holder_doc": holder_doc(cert),
+        "issuer": cert.issuer.rfc4514_string()[:500], "serial": format(cert.serial_number, "x")[:80],
+        "thumbprint": cert.fingerprint(hashes.SHA1()).hex().upper(),
+        "not_before": cert.not_valid_before_utc, "not_after": cert.not_valid_after_utc,
+    }
+
+
+def load_pfx(data: bytes, password: str):
+    try:
+        key, cert, chain = pkcs12.load_key_and_certificates(data, password.encode() if password else None)
+    except ValueError:
+        raise DomainError("Não foi possível abrir o certificado: arquivo inválido ou senha incorreta.")
+    if key is None or cert is None:
+        raise DomainError("O arquivo não contém a chave privada do certificado (exporte o .pfx com a chave).")
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise DomainError("O eSocial exige certificado com chave RSA.")
+    return key, cert, chain or []
+
+
+def validity(c: Certificate, now: datetime | None = None) -> dict:
+    now = now or datetime.now(timezone.utc)
+    days = (c.not_after - now).days
+    if now < c.not_before:
+        state, tone = "ainda não válido", "red"
+    elif days < 0:
+        state, tone = "vencido", "red"
+    elif days <= 7:
+        state, tone = f"vence em {days} dia(s)", "red"
+    elif days <= 15:
+        state, tone = f"vence em {days} dias", "amber"
+    elif days <= 30:
+        state, tone = f"vence em {days} dias", "amber"
+    else:
+        state, tone = "válido", "green"
+    return {"dias_restantes": days, "situacao": state, "alerta": tone, "valido": c.not_before <= now <= c.not_after}
+
+
+def log_use(db: Session, c: Certificate, user: User | None, action: str, detail: str | None = None, *, company_id=None,
+            success: bool = True) -> None:
+    db.add(CertificateUse(certificate_id=c.id, company_id=company_id, user_id=user.id if user else None, action=action,
+                          detail=(detail or "")[:300] or None, success=success))
+
+
+# ------------------------------------------------------------------ Windows (CurrentUser\My)
+
+def windows_available() -> bool:
+    return os.name == "nt" and shutil.which("powershell") is not None
+
+
+def _powershell(action: str, payload: dict, timeout: int = 180) -> dict:
+    if not windows_available():
+        raise DomainError("Certificados instalados no Windows só podem ser usados com o sistema rodando no Windows "
+                          "(atalho Abrir Contabil). Use o envio do arquivo .pfx neste computador.")
+    with tempfile.TemporaryDirectory(prefix="ci-cert-") as tmp:
+        inp, out = Path(tmp) / "in.json", Path(tmp) / "out.json"
+        inp.write_text(json.dumps(payload), encoding="utf-8")
+        try:
+            proc = subprocess.run(
+                ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(PS_SCRIPT),
+                 "-Acao", action, "-Entrada", str(inp), "-Saida", str(out)],
+                capture_output=True, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise DomainError("O Windows não respondeu a tempo ao usar o certificado.")
+        if not out.exists():
+            raise DomainError("Falha ao usar o certificado do Windows: " + (proc.stderr or proc.stdout or "sem resposta").strip()[:300])
+        res = json.loads(out.read_text(encoding="utf-8-sig"))
+    if not res.get("ok"):
+        raise DomainError(res.get("erro") or "Falha ao usar o certificado do Windows.")
+    return res
+
+
+def list_windows_certificates() -> list[dict]:
+    res = _powershell("listar", {})
+    out = []
+    for item in res.get("certificados", []):
+        try:
+            cert = x509.load_der_x509_certificate(base64.b64decode(item["der"]))
+        except Exception:
+            continue
+        d = describe(cert)
+        d.update({"tem_chave": bool(item.get("temChave")), "exportavel": item.get("exportavel")})
+        out.append(d)
+    return out
+
+
+# ------------------------------------------------------------------ assinatura e transmissão
+
+@dataclass
+class HttpResult:
+    status: int
+    body: str
+
+
+class Signer:
+    """Interface comum: assina XML de evento e faz POST com TLS mútuo."""
+
+    certificate: Certificate
+
+    def sign(self, xml: bytes) -> bytes:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
+        raise NotImplementedError
+
+
+class PfxSigner(Signer):
+    def __init__(self, certificate: Certificate):
+        self.certificate = certificate
+        self.key, self.cert, self.chain = load_pfx(base64.b64decode(certificate.pfx), certificate.password or "")
+
+    def sign(self, xml: bytes) -> bytes:
+        from lxml import etree
+        from signxml import XMLSigner, methods, namespaces
+
+        root = etree.fromstring(xml)
+        signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256", digest_algorithm="sha256",
+                           c14n_algorithm=C14N)
+        signer.namespaces = {None: namespaces.ds}
+        signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False)
+        return etree.tostring(signed, encoding="UTF-8")
+
+    def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
+        import httpx
+
+        ctx = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
+        if ca_bundle:
+            ctx.load_default_certs()
+        # A chave vai para um arquivo temporário cifrado com senha aleatória (nunca em claro no disco) e é apagada logo após.
+        pw = secrets.token_urlsafe(32).encode()
+        with tempfile.TemporaryDirectory(prefix="ci-tls-") as tmp:
+            certfile, keyfile = Path(tmp) / "c.pem", Path(tmp) / "k.pem"
+            certfile.write_bytes(self.cert.public_bytes(serialization.Encoding.PEM)
+                                 + b"".join(c.public_bytes(serialization.Encoding.PEM) for c in self.chain))
+            keyfile.write_bytes(self.key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                                       serialization.BestAvailableEncryption(pw)))
+            ctx.load_cert_chain(str(certfile), str(keyfile), password=pw)
+        with httpx.Client(verify=ctx, timeout=timeout) as client:
+            r = client.post(url, content=body, headers=headers)
+        return HttpResult(r.status_code, r.text)
+
+
+class WindowsSigner(Signer):
+    def __init__(self, certificate: Certificate):
+        self.certificate = certificate
+
+    def sign(self, xml: bytes) -> bytes:
+        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8")})
+        return res["xml"].encode("utf-8")
+
+    def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
+        res = _powershell("enviar", {"impressao": self.certificate.thumbprint, "url": url, "corpo": body.decode("utf-8"),
+                                     "soapAction": headers.get("SOAPAction", ""), "timeoutMs": timeout * 1000}, timeout + 30)
+        return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
+
+
+def signer_for(c: Certificate) -> Signer:
+    if not c.active:
+        raise DomainError("Certificado desativado.")
+    v = validity(c)
+    if not v["valido"]:
+        raise DomainError(f"Certificado {v['situacao']}. Cadastre um certificado válido.")
+    return PfxSigner(c) if c.source == CertSource.PFX else WindowsSigner(c)
