@@ -279,10 +279,15 @@ def _signer(db: Session, company: Company, cfg: NfseEmitConfig):
     return cert, certs.signer_for(cert)
 
 
+def _ca() -> str | None:
+    st = get_settings()
+    return st.nfse_ca_bundle or st.esocial_ca_bundle or None
+
+
 def _post(signer, url: str, payload: dict):
     body = json.dumps(payload).encode("utf-8")
     return signer.post(url, body, {"Content-Type": "application/json", "Accept": "application/json"},
-                       get_settings().esocial_ca_bundle or None)
+                       _ca())
 
 
 def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | None = None) -> NfseEmission:
@@ -375,13 +380,13 @@ def check(db: Session, company: Company, user: User, em: NfseEmission) -> NfseEm
     signer = certs.signer_for(cert)
     base = BASES[em.environment]
     try:
-        res = signer.get(f"{base}/dps/{em.dps_id}", get_settings().esocial_ca_bundle or None)
+        res = signer.get(f"{base}/dps/{em.dps_id}", _ca())
     except Exception as ex:
         motivo = ex.message if isinstance(ex, DomainError) else f"{type(ex).__name__}: {str(ex)[:300]}"
         raise DomainError(f"Falha de conexão com a SEFIN Nacional ({motivo}).") from None
     chave = _get(_json(res.body), "chaveAcesso") if res.status == 200 else None
     if chave:
-        r2 = signer.get(f"{base}/nfse/{chave}", get_settings().esocial_ca_bundle or None)
+        r2 = signer.get(f"{base}/nfse/{chave}", _ca())
         xml_b64 = _get(_json(r2.body), "nfseXmlGZipB64") if r2.status == 200 else None
         em.chave, em.status = str(chave)[:50], "AUTORIZADA"
         em.messages = [] if xml_b64 else ["Nota gerada; o XML será obtido na próxima busca no Ambiente Nacional."]

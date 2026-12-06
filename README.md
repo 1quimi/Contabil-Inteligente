@@ -146,6 +146,12 @@ assinados com o certificado A1 (arquivo .pfx ou o instalado no Windows) e transm
 certificado válido e configuração completa, e o padrão é o ambiente de produção restrita (testes oficiais).
 Requisitos e passo a passo de ativação: [docs/ESOCIAL.md](docs/ESOCIAL.md).
 
+## NFS-e e Fator R
+
+Em **Fiscal**: importação das NFS-e do Ambiente Nacional (ou por XML), emissão e cancelamento pelo emissor nacional
+(SEFIN Nacional) com o e-CNPJ da empresa, e a calculadora do Fator R com a folha e o faturamento dos 12 meses anteriores.
+A emissão começa em produção restrita (testes oficiais). Requisitos: [docs/NFSE.md](docs/NFSE.md).
+
 ## Segurança
 
 - Senhas com bcrypt; bloqueio temporário após 5 tentativas inválidas; troca obrigatória de senha temporária.
