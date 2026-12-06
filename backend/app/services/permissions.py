@@ -5,7 +5,8 @@ ALL = {
     "empresa.ver", "empresa.editar",
     "contabil.ver", "contabil.lancar", "contabil.estornar", "contabil.plano", "contabil.encerrar", "contabil.reabrir",
     "banco.ver", "banco.importar", "banco.classificar", "banco.regras", "banco.conciliar",
-    "relatorios.ver",
+    "financeiro.ver", "financeiro.lancar", "financeiro.estornar",
+    "relatorios.ver", "relatorios.notas",
     "usuarios.gerenciar", "auditoria.ver",
 }
 
@@ -15,11 +16,12 @@ ROLE_PERMISSIONS: dict[Role, set[str]] = {
     Role.CONTADOR: ALL - {"usuarios.gerenciar"},
     Role.AUXILIAR: {
         "empresa.ver", "contabil.ver", "contabil.lancar", "banco.ver", "banco.importar",
-        "banco.classificar", "banco.conciliar", "relatorios.ver",
+        "banco.classificar", "banco.conciliar", "relatorios.ver", "financeiro.ver", "financeiro.lancar",
     },
-    Role.FINANCEIRO: {"empresa.ver", "contabil.ver", "banco.ver", "banco.importar", "banco.conciliar", "relatorios.ver"},
+    Role.FINANCEIRO: {"empresa.ver", "contabil.ver", "banco.ver", "banco.importar", "banco.conciliar", "relatorios.ver",
+                      "financeiro.ver", "financeiro.lancar", "financeiro.estornar"},
     Role.DP: {"empresa.ver", "relatorios.ver"},
-    Role.CLIENTE: {"empresa.ver", "contabil.ver", "banco.ver", "relatorios.ver"},
+    Role.CLIENTE: {"empresa.ver", "contabil.ver", "banco.ver", "relatorios.ver", "financeiro.ver"},
 }
 
 OFFICE_WIDE_ROLES = {Role.ADMIN, Role.SOCIO}

@@ -1,0 +1,53 @@
+# Contábil Inteligente: tudo roda no seu computador (banco, API e telas).
+# Uso: docker compose up -d --build   →   abra http://localhost:3000
+name: contabil-inteligente
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: contabil
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-contabil-local}
+      POSTGRES_DB: contabil
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U contabil -d contabil"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      CI_DATABASE_URL: postgresql+psycopg://contabil:${DB_PASSWORD:-contabil-local}@db:5432/contabil
+      # Em branco: a chave é gerada no primeiro início e guardada no volume "api-data".
+      CI_ENCRYPTION_KEY: ${CI_ENCRYPTION_KEY:-}
+      CI_COOKIE_SECURE: "false"
+    volumes:
+      - api-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  web:
+    build: ./frontend
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      # Só aceita conexões do próprio computador. Para liberar na rede local, troque por "3000:3000".
+      - "127.0.0.1:${PORTA:-3000}:3000"
+
+volumes:
+  db-data:
+  api-data:

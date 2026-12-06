@@ -2,6 +2,7 @@
 import {
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
+  ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -28,10 +29,20 @@ const NAV: { group: string; items: Item[] }[] = [
     { href: "/bancos/regras", label: "Regras de classificação", icon: Landmark, perm: "banco.ver" },
     { href: "/conciliacao", label: "Conciliação bancária", icon: GitCompare, perm: "banco.ver" },
   ] },
+  { group: "Financeiro", items: [
+    { href: "/financeiro/pessoas", label: "Clientes e fornecedores", icon: Contact, perm: "financeiro.ver" },
+    { href: "/financeiro/pagar", label: "Contas a pagar", icon: ArrowUpCircle, perm: "financeiro.ver" },
+    { href: "/financeiro/receber", label: "Contas a receber", icon: ArrowDownCircle, perm: "financeiro.ver" },
+    { href: "/financeiro/fluxo-caixa", label: "Fluxo de caixa", icon: TrendingUp, perm: "financeiro.ver" },
+    { href: "/financeiro/transferencias", label: "Transferências", icon: ArrowLeftRight, perm: "financeiro.ver" },
+  ] },
   { group: "Relatórios", items: [
     { href: "/relatorios/balancete", label: "Balancete", icon: FileSpreadsheet, perm: "relatorios.ver" },
     { href: "/relatorios/balanco", label: "Balanço patrimonial", icon: BarChart3, perm: "relatorios.ver" },
     { href: "/relatorios/dre", label: "DRE", icon: ScrollText, perm: "relatorios.ver" },
+    { href: "/relatorios/dfc", label: "DFC", icon: Waves, perm: "relatorios.ver" },
+    { href: "/relatorios/dmpl", label: "DMPL e DLPA", icon: PieChart, perm: "relatorios.ver" },
+    { href: "/relatorios/notas", label: "Notas explicativas", icon: FileText, perm: "relatorios.ver" },
     { href: "/relatorios/diario", label: "Livro Diário", icon: BookOpen, perm: "relatorios.ver" },
     { href: "/relatorios/razao", label: "Livro Razão", icon: BookOpen, perm: "relatorios.ver" },
   ] },

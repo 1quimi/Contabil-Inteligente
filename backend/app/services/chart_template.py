@@ -7,7 +7,7 @@ a tabela referencial vigente para a forma de tributação da empresa.
 """
 from sqlalchemy.orm import Session
 
-from app.models import Account, AccountType, DreGroup, Nature
+from app.models import Account, AccountType, DfcGroup, DreGroup, Nature
 
 S, A = False, True
 
@@ -29,7 +29,7 @@ TEMPLATE: list[tuple] = [
     ("1.1.4.02", "Adiantamentos a empregados", A, None, "adiantamento_empregados"),
     ("1.1.4.03", "Tributos a recuperar", A, None, "tributos_recuperar"),
     ("1.1.4.04", "Despesas antecipadas", A),
-    ("1.2", "ATIVO NÃO CIRCULANTE", S),
+    ("1.2", "ATIVO NÃO CIRCULANTE", S, None, None, None, "INVESTIMENTO"),
     ("1.2.1", "REALIZÁVEL A LONGO PRAZO", S),
     ("1.2.1.01", "Depósitos judiciais", A),
     ("1.2.1.02", "Créditos com partes relacionadas", A),
@@ -65,18 +65,18 @@ TEMPLATE: list[tuple] = [
     ("2.1.3.06", "IRPJ a recolher", A, None, "irpj_recolher"),
     ("2.1.3.07", "CSLL a recolher", A, None, "csll_recolher"),
     ("2.1.3.99", "Outros tributos a recolher", A, None, "tributos_recolher"),
-    ("2.1.4", "EMPRÉSTIMOS E FINANCIAMENTOS", S),
+    ("2.1.4", "EMPRÉSTIMOS E FINANCIAMENTOS", S, None, None, None, "FINANCIAMENTO"),
     ("2.1.4.01", "Empréstimos e financiamentos bancários", A, None, "emprestimos_cp"),
     ("2.1.5", "OUTRAS OBRIGAÇÕES", S),
     ("2.1.5.01", "Aluguéis a pagar", A, None, "alugueis_pagar"),
     ("2.1.5.02", "Contas a pagar diversas", A, None, "contas_pagar"),
-    ("2.1.5.03", "Lucros a distribuir", A, None, "lucros_distribuir"),
-    ("2.2", "PASSIVO NÃO CIRCULANTE", S),
+    ("2.1.5.03", "Lucros a distribuir", A, None, "lucros_distribuir", None, "FINANCIAMENTO"),
+    ("2.2", "PASSIVO NÃO CIRCULANTE", S, None, None, None, "FINANCIAMENTO"),
     ("2.2.1", "EMPRÉSTIMOS E FINANCIAMENTOS DE LONGO PRAZO", S),
     ("2.2.1.01", "Empréstimos e financiamentos bancários LP", A, None, "emprestimos_lp"),
     ("2.2.2", "DÉBITOS COM PARTES RELACIONADAS", S),
     ("2.2.2.01", "Mútuo com sócios", A, None, "mutuo_socios"),
-    ("2.3", "PATRIMÔNIO LÍQUIDO", S),
+    ("2.3", "PATRIMÔNIO LÍQUIDO", S, None, None, None, "FINANCIAMENTO"),
     ("2.3.1", "CAPITAL SOCIAL", S),
     ("2.3.1.01", "Capital subscrito", A, None, "capital_social"),
     ("2.3.1.02", "(-) Capital a integralizar", A, "D"),
@@ -148,7 +148,7 @@ TEMPLATE: list[tuple] = [
     ("4.3.02", "Juros passivos", A, None, "despesa_juros"),
     ("4.3.03", "IOF", A, None, "despesa_iof"),
     ("4.3.04", "Multas por atraso", A, None, "despesa_multas"),
-    ("4.3.05", "Descontos concedidos", A),
+    ("4.3.05", "Descontos concedidos", A, None, "descontos_concedidos"),
     ("4.4", "OUTRAS DESPESAS OPERACIONAIS", S, None, None, "OUTRAS_DESPESAS"),
     ("4.4.01", "Outras despesas", A),
     ("4.9", "PROVISÃO PARA IRPJ E CSLL", S, None, None, "IRPJ_CSLL"),
@@ -177,6 +177,7 @@ def install_default_chart(db: Session, company_id: int) -> int:
         nat = row[3] if len(row) > 3 else None
         key = row[4] if len(row) > 4 else None
         dre = row[5] if len(row) > 5 else None
+        dfc = row[6] if len(row) > 6 else None
         parent_code = code.rsplit(".", 1)[0] if "." in code else None
         parent = by_code.get(parent_code) if parent_code else None
         acc_type = type_for_code(code)
@@ -193,6 +194,7 @@ def install_default_chart(db: Session, company_id: int) -> int:
             level=code.count(".") + 1,
             dre_group=dre_group,
             system_key=key,
+            dfc_group=DfcGroup(dfc) if dfc else None,
             is_active=True,
         )
         db.add(acc)

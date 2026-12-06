@@ -29,6 +29,8 @@ export default function Painel() {
   const [month, setMonth] = useState(now.getMonth() + 1);
   const ov = useData(() => api("/overview"), []);
   const allowed = !!company && can("relatorios.ver");
+  const finAllowed = !!company && can("financeiro.ver");
+  const fin = useData<any>(() => (finAllowed ? api(`/companies/${company!.id}/finance-summary`) : null), [company?.id, finAllowed]);
   const d = useData<any>(() => (allowed ? api(`/companies/${company!.id}/dashboard`, { query: { year, month } }) : null), [company?.id, year, month, allowed]);
 
   const series = (d.data?.serie_mensal || []).map((s: any) => ({ mes: label(s.mes), Receitas: toNumber(s.receitas), Despesas: toNumber(s.despesas), Resultado: toNumber(s.resultado) }));
@@ -68,6 +70,18 @@ export default function Painel() {
               sub={d.data.movimentacoes_pendentes ? "Aguardando classificação ou conciliação" : "Tudo tratado"} />
           </div>
 
+          {fin.data && (
+            <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+              <Kpi title="A receber em aberto" value={<Link href="/financeiro/receber" className="hover:underline">{money(fin.data.receber.em_aberto)}</Link>}
+                sub={`${money(fin.data.receber.vence_7_dias)} vence em 7 dias`} />
+              <Kpi title="A receber vencido" value={money(fin.data.receber.vencido)} tone={toNumber(fin.data.receber.vencido) > 0 ? "neg" : undefined}
+                sub={`${fin.data.receber.titulos_vencidos} título(s)`} />
+              <Kpi title="A pagar em aberto" value={<Link href="/financeiro/pagar" className="hover:underline">{money(fin.data.pagar.em_aberto)}</Link>}
+                sub={`${money(fin.data.pagar.vence_7_dias)} vence em 7 dias`} />
+              <Kpi title="A pagar vencido" value={money(fin.data.pagar.vencido)} tone={toNumber(fin.data.pagar.vencido) > 0 ? "neg" : undefined}
+                sub={`${fin.data.pagar.titulos_vencidos} título(s)`} />
+            </div>
+          )}
           <div className="grid gap-4 xl:grid-cols-2">
             <Card title="Receitas x custos e despesas (12 meses)">
               <div className="h-72">

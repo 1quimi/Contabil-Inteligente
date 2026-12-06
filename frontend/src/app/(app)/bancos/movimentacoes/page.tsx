@@ -3,6 +3,7 @@ import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { AccountSelect } from "@/components/account-select";
 import { useApp, useData } from "@/components/app-context";
+import { SettleFromTxModal } from "@/components/finance";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Select, Table, Textarea, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -31,6 +32,7 @@ function Movimentacoes({ cid }: { cid: number }) {
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [classify, setClassify] = useState<any | null>(null);
   const [ignore, setIgnore] = useState<any | null>(null);
+  const [settleTx, setSettleTx] = useState<any | null>(null);
   const [msg, setMsg] = useState<{ tone: "red" | "green"; text: string } | null>(null);
   const set = (k: string) => (e: any) => { setSel(new Set()); setF({ ...f, [k]: e.target.value }); };
   const canClassify = can("banco.classificar");
@@ -92,6 +94,7 @@ function Movimentacoes({ cid }: { cid: number }) {
                       <div className="flex flex-col items-end gap-1">
                         {s.account_id && s.nivel !== "BAIXA" && <button className="text-pos hover:underline" onClick={() => run(async () => { const r = await api(`/companies/${cid}/bank-transactions/${t.id}/approve`, { body: { account_id: s.account_id, cost_center_id: s.centro_custo_id, nature: s.natureza } }); return `Lançamento nº ${r.lancamento_numero} criado.`; })}>Aprovar sugestão</button>}
                         <button className="text-navy-700 hover:underline" onClick={() => setClassify(t)}>Classificar</button>
+                        {can("financeiro.lancar") && <button className="text-navy-700 hover:underline" onClick={() => setSettleTx(t)}>Baixar título</button>}
                         <button className="text-slate-500 hover:underline" onClick={() => setIgnore(t)}>Desconsiderar</button>
                       </div>
                     )}
@@ -105,6 +108,8 @@ function Movimentacoes({ cid }: { cid: number }) {
       </Card>
       {classify && accounts.data && <Classificar cid={cid} tx={classify} accounts={accounts.data} canRules={can("banco.regras")} onClose={() => setClassify(null)}
         onDone={(t: string) => { setClassify(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
+      {settleTx && <SettleFromTxModal cid={cid} tx={settleTx} onClose={() => setSettleTx(null)}
+        onDone={(t: string) => { setSettleTx(null); setMsg({ tone: "green", text: t }); list.refresh(); }} />}
       {ignore && <Ignorar cid={cid} tx={ignore} onClose={() => setIgnore(null)} onDone={() => { setIgnore(null); list.refresh(); }} />}
     </div>
   );

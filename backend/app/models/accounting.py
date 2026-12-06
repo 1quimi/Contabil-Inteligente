@@ -49,6 +49,12 @@ class DreGroup(str, enum.Enum):
     IRPJ_CSLL = "IRPJ_CSLL"
 
 
+class DfcGroup(str, enum.Enum):
+    OPERACIONAL = "OPERACIONAL"
+    INVESTIMENTO = "INVESTIMENTO"
+    FINANCIAMENTO = "FINANCIAMENTO"
+
+
 class Account(Base):
     """Conta do plano de contas. Sintéticas agrupam; só analíticas recebem lançamentos."""
 
@@ -69,6 +75,8 @@ class Account(Base):
     dre_group: Mapped[DreGroup | None] = mapped_column(Enum(DreGroup, name="dre_group"))
     # Código da conta no plano referencial da RFB (ECD/ECF), informado pelo contador.
     referencial_code: Mapped[str | None] = mapped_column(String(40))
+    # Atividade na DFC da contrapartida de caixa. Vazio = herda da conta superior / regra padrão.
+    dfc_group: Mapped[DfcGroup | None] = mapped_column(Enum(DfcGroup, name="dfc_group"))
     # Identificador estável usado pelo motor de classificação (ex.: "despesa_energia").
     system_key: Mapped[str | None] = mapped_column(String(60))
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
