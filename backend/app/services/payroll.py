@@ -449,8 +449,9 @@ def eligible_employees(db: Session, run: PayrollRun) -> list[Employee]:
     out = []
     for e in emps:
         if run.kind in (RunKind.MENSAL,):
-            # desligados no mês recebem pela rescisão
-            if e.termination_date and e.termination_date <= last:
+            # empregados desligados no mês recebem pela rescisão; sócios/diretores encerrados recebem o pró-labore do
+            # mês do término na folha mensal (não há rescisão)
+            if e.termination_date and (e.termination_date < first if e.kind == WorkerKind.SOCIO else e.termination_date <= last):
                 continue
             out.append(e)
         elif run.kind in (RunKind.DECIMO_PRIMEIRA, RunKind.DECIMO_SEGUNDA):
