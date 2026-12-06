@@ -3,6 +3,7 @@ import { FilePlus2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
+import { NfseForm } from "./nfse-form";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Select, Table, Textarea, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -46,7 +47,7 @@ function Emitir({ cid }: { cid: number }) {
   return (
     <div>
       <PageHeader title="Emitir NFS-e" subtitle="Emissão pelo Sistema Nacional da NFS-e (SEFIN Nacional), com a DPS assinada pelo certificado A1 da empresa."
-        actions={emitir && c && <Button disabled={c.pendencias.length > 0} onClick={() => setNewOpen(true)}><FilePlus2 size={16} /> Nova NFS-e</Button>} />
+        actions={emitir && c && !newOpen && <Button disabled={c.pendencias.length > 0} onClick={() => setNewOpen(true)}><FilePlus2 size={16} /> Nova NFS-e</Button>} />
       {msg && <div className="mb-3"><Alert tone="green">{msg}</Alert></div>}
       {err && <div className="mb-3"><Alert>{err}</Alert></div>}
       {cfg.error && <Alert>{cfg.error}</Alert>}
@@ -64,6 +65,10 @@ function Emitir({ cid }: { cid: number }) {
             <Link className="underline" href="/fiscal/nfse">NFS-e (Ambiente Nacional)</Link> e no faturamento do Fator R.</p>
         </div>
       )}
+      {newOpen && c ? <NfseForm cid={cid} cfg={c} onClose={() => setNewOpen(false)}
+        onDone={(r, note) => { setNewOpen(false); list.refresh(); cfg.refresh(); window.scrollTo(0, 0);
+          if (r.situacao === "AUTORIZADA") { setErr(null); setMsg(`NFS-e autorizada: DPS ${r.serie}/${r.numero}, chave ${r.chave}.${note ? " " + note : ""}`); }
+          else { setMsg(null); setErr(`DPS ${r.serie}/${r.numero}: ${SIT[r.situacao][0]}. ${r.mensagens.join(" ")}`); } }} /> : (
       <Card title="Notas emitidas pelo sistema">
         {list.error && <Alert>{list.error}</Alert>}
         {!list.data ? <Loading /> : !list.data.emissoes.length ? <Empty>Nenhuma NFS-e emitida pelo sistema.</Empty> : (
@@ -88,75 +93,11 @@ function Emitir({ cid }: { cid: number }) {
               </tr>))}</tbody>
           </Table>
         )}
-      </Card>
-      {newOpen && c && <NewNfse cid={cid} cfg={c} onClose={() => setNewOpen(false)}
-        onDone={(r) => { setNewOpen(false); list.refresh(); cfg.refresh();
-          if (r.situacao === "AUTORIZADA") { setErr(null); setMsg(`NFS-e autorizada: DPS ${r.serie}/${r.numero}, chave ${r.chave}.`); }
-          else { setMsg(null); setErr(`DPS ${r.serie}/${r.numero}: ${SIT[r.situacao][0]}. ${r.mensagens.join(" ")}`); } }} />}
+      </Card>)}
       {cfgOpen && c && <ConfigModal cid={cid} c={c} onClose={() => setCfgOpen(false)} onSaved={(d) => { cfg.setData(d); setCfgOpen(false); setMsg("Configuração da emissão salva."); }} />}
       {cancel && c && <CancelModal cid={cid} e={cancel} motivos={c.opcoes.motivos_cancelamento} onClose={() => setCancel(null)}
         onDone={() => { setCancel(null); list.refresh(); setMsg("Cancelamento registrado pela SEFIN Nacional."); }} />}
     </div>
-  );
-}
-
-function NewNfse({ cid, cfg, onClose, onDone }: { cid: number; cfg: any; onClose: () => void; onDone: (r: any) => void }) {
-  const today = new Date().toISOString().slice(0, 10);
-  const [f, setF] = useState<any>({ competencia: today, valor: "", descricao: cfg.descricao || "", c_trib_nac: cfg.c_trib_nac || "", aliquota: cfg.aliquota ?? "",
-    iss_retido: false, tom: true, documento: "", nome: "", email: "", endereco: false, logradouro: "", numero: "", complemento: "", bairro: "", cep: "", cod_municipio: "" });
-  const [err, setErr] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
-
-  async function send() {
-    const amb = cfg.ambiente === 1 ? "PRODUÇÃO (nota com validade jurídica)" : "produção restrita (testes, sem validade jurídica)";
-    if (!window.confirm(`Assinar e transmitir a DPS à SEFIN Nacional no ambiente de ${amb}?`)) return;
-    setErr(null); setBusy(true);
-    try {
-      const body: any = { competencia: f.competencia, valor: String(f.valor).replace(",", "."), descricao: f.descricao, c_trib_nac: f.c_trib_nac || null,
-        aliquota: f.aliquota === "" ? null : String(f.aliquota).replace(",", "."), iss_retido: f.iss_retido };
-      if (f.tom) {
-        body.tomador = { documento: f.documento, nome: f.nome, email: f.email || null,
-          endereco: f.endereco ? { logradouro: f.logradouro, numero: f.numero || null, complemento: f.complemento || null, bairro: f.bairro || null, cep: f.cep, cod_municipio: f.cod_municipio } : null };
-      }
-      onDone(await api(`/companies/${cid}/nfse/emissions`, { body }));
-    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
-  }
-
-  return (
-    <Modal open wide onClose={onClose} title="Nova NFS-e">
-      <div className="space-y-3 text-sm">
-        {err && <Alert>{err}</Alert>}
-        <div className="grid gap-3 sm:grid-cols-4">
-          <Field label="Competência"><Input type="date" value={f.competencia} onChange={set("competencia")} /></Field>
-          <Field label="Valor do serviço (R$)"><Input inputMode="decimal" value={f.valor} onChange={set("valor")} /></Field>
-          <Field label="Código de tributação nacional" hint="6 dígitos (item, subitem e desdobro da LC 116)"><Input value={f.c_trib_nac} maxLength={6} onChange={set("c_trib_nac")} /></Field>
-          <Field label="Alíquota do ISS (%)" hint="Em branco: a do município"><Input inputMode="decimal" value={f.aliquota} onChange={set("aliquota")} /></Field>
-          <Field label="Descrição do serviço" className="sm:col-span-4"><Textarea rows={3} value={f.descricao} onChange={set("descricao")} /></Field>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={f.iss_retido} onChange={(e) => setF({ ...f, iss_retido: e.target.checked })} /> ISS retido pelo tomador</label>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={f.tom} onChange={(e) => setF({ ...f, tom: e.target.checked })} /> Identificar o tomador</label>
-        </div>
-        {f.tom && (
-          <div className="grid gap-3 rounded-lg border border-slate-200 p-3 sm:grid-cols-4">
-            <Field label="CPF ou CNPJ do tomador"><Input value={f.documento} onChange={set("documento")} /></Field>
-            <Field label="Nome / razão social" className="sm:col-span-2"><Input value={f.nome} onChange={set("nome")} /></Field>
-            <Field label="E-mail"><Input value={f.email} onChange={set("email")} /></Field>
-            <label className="flex items-center gap-2 sm:col-span-4"><input type="checkbox" checked={f.endereco} onChange={(e) => setF({ ...f, endereco: e.target.checked })} /> Informar endereço do tomador</label>
-            {f.endereco && <>
-              <Field label="Logradouro" className="sm:col-span-2"><Input value={f.logradouro} onChange={set("logradouro")} /></Field>
-              <Field label="Número"><Input value={f.numero} onChange={set("numero")} /></Field>
-              <Field label="Complemento"><Input value={f.complemento} onChange={set("complemento")} /></Field>
-              <Field label="Bairro"><Input value={f.bairro} onChange={set("bairro")} /></Field>
-              <Field label="CEP"><Input value={f.cep} onChange={set("cep")} /></Field>
-              <Field label="Município (código IBGE)"><Input value={f.cod_municipio} maxLength={7} onChange={set("cod_municipio")} /></Field>
-            </>}
-          </div>
-        )}
-        <p className="text-xs text-slate-500">A DPS é validada no leiaute nacional antes de usar o número. A SEFIN calcula o ISS conforme a parametrização do município e devolve a NFS-e,
-          que fica guardada no sistema.</p>
-        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Fechar</Button><Button loading={busy} onClick={send}>Assinar e emitir</Button></div>
-      </div>
-    </Modal>
   );
 }
 

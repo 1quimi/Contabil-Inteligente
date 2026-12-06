@@ -157,3 +157,140 @@ def test_emission_blocked_without_requirements(admin, company, client):
     from app.services.permissions import has_permission
     from app.models import Role
     assert has_permission(Role.CONTADOR, "fiscal.emitir") and not has_permission(Role.AUXILIAR, "fiscal.emitir")
+
+
+COMPLETA = {**EMISSAO, "valor": "10000.00", "informacoes_complementares": "Contrato 12/2026",
+            "tomador": {**EMISSAO["tomador"], "inscricao_municipal": "998877", "telefone": "(16) 3333-4444"},
+            "desconto_incondicionado": "100.00", "desconto_condicionado": "50.00", "aliquota": "2.00", "tp_ret_issqn": "2",
+            "pis_cofins": {"cst": "01", "base": "9900.00", "aliq_pis": "0.65", "aliq_cofins": "3.00", "v_pis": "64.35",
+                           "v_cofins": "297.00", "tp_ret": "3"},
+            "ret_irrf": "148.50", "ret_csll": "99.00",
+            "tributos_aproximados": {"tipo": "PERCENTUAL", "fed": "13.45", "est": "0", "mun": "2.00"},
+            "ibscbs": {"c_ind_op": "100301", "ind_dest": "0", "ind_final": "0", "cst": "000", "c_class_trib": "000001"}}
+
+
+def test_preview_full_form_valid_and_does_not_consume_number(admin, company):
+    _setup(admin, company)
+    r = admin.post(f"/api/companies/{company}/nfse/emissions/preview", json=COMPLETA)
+    assert r.status_code == 200, r.text
+    p = r.json()
+    assert p["erros"] == [] and p["numero"] == 1 and p["serie"] == "1"
+    root = etree.fromstring(p["xml"].encode())
+    f = lambda tag: root.findtext(f".//{{{NS}}}{tag}")  # noqa: E731
+    assert f("vDescIncond") == "100.00" and f("vDescCond") == "50.00" and f("tpRetISSQN") == "2" and f("pAliq") == "2.00"
+    assert f("CST") == "01" and f("vPis") == "64.35" and f("tpRetPisCofins") == "3" and f("vRetIRRF") == "148.50"
+    assert f("pTotTribFed") == "13.45" and f("xInfComp") == "Contrato 12/2026" and f("fone") == "1633334444"
+    assert f("cIndOp") == "100301" and f("cClassTrib") == "000001" and f("finNFSe") == "0"
+    t = p["totais"]
+    # retenções: PIS 64,35 + COFINS 297 + IRRF 148,50 + CSLL 99 + ISS (10.000 - 100) x 2% = 198
+    assert t["retencoes_federais"] == "608.85" and t["iss_retido_estimado"] == "198.00"
+    assert t["liquido"] == "9043.15"
+    cfg = admin.get(f"/api/companies/{company}/nfse/emit-config").json()
+    assert cfg["proximo_numero"] == 1 and cfg["prestador"]["cnpj"] == VALID_CNPJ and cfg["ultima_nota"] is None
+
+
+def test_preview_immunity_and_errors(admin, company):
+    _setup(admin, company)
+    url = f"/api/companies/{company}/nfse/emissions/preview"
+    r = admin.post(url, json={**EMISSAO, "trib_issqn": "2"})
+    assert r.status_code == 422 and "imunidade" in r.json()["detail"].lower()
+    r = admin.post(url, json={**EMISSAO, "trib_issqn": "2", "tp_imunidade": "3", "aliquota": "2.00"})
+    assert r.status_code == 200 and r.json()["erros"] == []
+    root = etree.fromstring(r.json()["xml"].encode())
+    assert root.findtext(f".//{{{NS}}}tpImunidade") == "3" and root.find(f".//{{{NS}}}pAliq") is None
+    r = admin.post(url, json={**EMISSAO, "desconto_incondicionado": "2000.00"})
+    assert r.status_code == 422 and "valor do serviço" in r.json()["detail"]
+    r = admin.post(url, json={**EMISSAO, "ibscbs": {"c_ind_op": "100301"}})
+    assert r.status_code == 422 and "IBS/CBS" in r.json()["detail"]
+    r = admin.post(url, json={**EMISSAO, "tomador": None, "tp_ret_issqn": "2"})
+    assert r.status_code == 422 and "tomador" in r.json()["detail"]
+
+
+def test_load_previous_note_tomador_and_email(admin, company, monkeypatch):
+    _setup(admin, company)
+
+    def fake_post(self, url, body, headers, ca_bundle, timeout=120):
+        dps = _ungz(json.loads(body)["dpsXmlGZipB64"])
+        return HttpResult(201, json.dumps({"chaveAcesso": CHAVE, "nfseXmlGZipB64": _gz(_nfse_xml(dps))}))
+
+    monkeypatch.setattr(certs.PfxSigner, "post", fake_post)
+    em = admin.post(f"/api/companies/{company}/nfse/emissions", json=COMPLETA).json()
+    assert em["situacao"] == "AUTORIZADA", em
+    base = f"/api/companies/{company}"
+    assert admin.get(f"{base}/nfse/emit-config").json()["ultima_nota"] == 1
+
+    r = admin.get(f"{base}/nfse/emissions/load", params={"numero": "1"})
+    assert r.status_code == 200, r.text
+    n = r.json()
+    assert n["origem"]["numero"] == "1" and n["valor"] == "10000.00" and n["desconto_incondicionado"] == "100.00"
+    assert n["tomador"]["documento"] == "11222333000181" and n["tomador"]["inscricao_municipal"] == "998877"
+    assert n["tomador"]["endereco"]["cep"] == "01310100" and n["tp_ret_issqn"] == "2"
+    assert n["pis_cofins"]["tp_ret"] == "3" and n["ret_csll"] == "99.00"
+    assert n["tributos_aproximados"] == {"tipo": "PERCENTUAL", "fed": "13.45", "est": "0.00", "mun": "2.00"}
+    assert n["ibscbs"]["c_class_trib"] == "000001" and n["informacoes_complementares"] == "Contrato 12/2026"
+    assert admin.get(f"{base}/nfse/emissions/load", params={"numero": "77"}).status_code == 404
+
+    r = admin.get(f"{base}/nfse/tomador", params={"documento": "11.222.333/0001-81"})
+    assert r.status_code == 200 and r.json()["nome"] == "Cliente Exemplo Ltda" and r.json()["fonte"] == "NFS-e nº 1"
+    assert admin.get(f"{base}/nfse/tomador", params={"documento": "123"}).status_code == 422
+
+    # e-mail: sem SMTP configurado, erro claro; com SMTP, envia com o XML anexo
+    r = admin.post(f"{base}/nfse/emissions/{em['id']}/email", json={"para": ["fin@cliente.com.br"]})
+    assert r.status_code == 422 and "SMTP" in r.json()["detail"]
+    from app.services import mailer
+    sent = []
+    monkeypatch.setattr(mailer, "configured", lambda s: True)
+    monkeypatch.setattr(mailer, "_connect", lambda s: _FakeSMTP(sent))
+    monkeypatch.setattr(mailer.OfficeSettings, "smtp_from", "nfse@escritorio.com.br", raising=False)
+    r = admin.post(f"{base}/nfse/emissions/{em['id']}/email", json={"para": ["fin@cliente.com.br"]})
+    assert r.status_code == 200, r.text
+    msg = sent[0]
+    assert msg["To"] == "fin@cliente.com.br" and "NFS-e nº 1" in msg["Subject"]
+    body = msg.get_body(("plain",)).get_content()
+    assert "R$ 10.000,00" in body and CHAVE in body
+    att = list(msg.iter_attachments())
+    assert att[0].get_filename() == f"NFSe-{CHAVE}.xml" and b"<NFSe" in att[0].get_content()
+    assert any("Enviada por e-mail" in m for m in r.json()["mensagens"])
+    assert admin.post(f"{base}/nfse/emissions/{em['id']}/email", json={"para": ["x"]}).status_code == 422
+
+
+class _FakeSMTP:
+    def __init__(self, sent):
+        self.sent = sent
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def send_message(self, msg):
+        self.sent.append(msg)
+
+
+def test_cep_lookup(admin, company, monkeypatch):
+    import httpx
+
+    class R:
+        status_code = 200
+
+        def __init__(self, data):
+            self.data = data
+
+        def json(self):
+            return self.data
+
+    monkeypatch.setattr(httpx, "get", lambda url, timeout: R({"cep": "14010-100", "logradouro": "Rua Duque de Caxias",
+                                                                 "bairro": "Centro", "localidade": "Ribeirão Preto", "uf": "SP",
+                                                                 "ibge": "3543402"}) if "14010100" in url else R({"erro": "true"}))
+    base = f"/api/companies/{company}/cep"
+    r = admin.get(f"{base}/14010-100")
+    assert r.status_code == 200 and r.json()["cod_municipio"] == "3543402" and r.json()["municipio"] == "Ribeirão Preto"
+    assert admin.get(f"{base}/99999999").status_code == 404
+    assert admin.get(f"{base}/123").status_code == 422
+
+    def boom(url, timeout):
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", boom)
+    assert admin.get(f"{base}/14010100").status_code == 503

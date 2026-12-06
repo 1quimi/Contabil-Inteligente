@@ -49,7 +49,8 @@ def _connect(s: OfficeSettings) -> smtplib.SMTP:
     return conn
 
 
-def send(s: OfficeSettings, to: list[str] | str, subject: str, text: str) -> None:
+def send(s: OfficeSettings, to: list[str] | str, subject: str, text: str,
+         attachments: list[tuple[str, bytes, str, str]] | None = None) -> None:
     """Envia de fato. Levanta DomainError com mensagem clara quando o servidor recusa."""
     if not configured(s):
         raise DomainError("O envio de e-mail não está configurado. Peça ao administrador para configurar o SMTP em Administração › "
@@ -61,6 +62,8 @@ def send(s: OfficeSettings, to: list[str] | str, subject: str, text: str) -> Non
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain=s.smtp_from.split("@")[-1])
     msg.set_content(text)
+    for name, data, maintype, subtype in attachments or []:
+        msg.add_attachment(data, maintype=maintype, subtype=subtype, filename=name)
     try:
         with _connect(s) as conn:
             conn.send_message(msg)

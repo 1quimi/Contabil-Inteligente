@@ -238,6 +238,7 @@ def fator_r_month(competencia: str, body: MonthIn, ctx: CompanyCtx = Depends(req
 
 def _emit_cfg_out(ctx: CompanyCtx) -> dict:
     c = emi.config_for(ctx.db, ctx.company)
+    co = ctx.company
     cert = emi.certificate(ctx.db, ctx.company, c)
     return {"ambiente": c.environment, "ambiente_nome": emi.AMBIENTES[c.environment], "certificado_id": c.certificate_id,
             "certificado": {"id": cert.id, "nome": cert.label, "titular": cert.holder_name, **certs.validity(cert)} if cert else None,
@@ -247,8 +248,15 @@ def _emit_cfg_out(ctx: CompanyCtx) -> dict:
             "p_tot_trib_sn": (c.data or {}).get("p_tot_trib_sn"),
             "municipio": ctx.company.codigo_municipio_ibge, "inscricao_municipal": ctx.company.inscricao_municipal,
             "pendencias": emi.problems(ctx.db, ctx.company, c),
+            "ultima_nota": emi.last_number(ctx.db, ctx.company),
+            "prestador": {"razao_social": co.razao_social, "nome_fantasia": co.nome_fantasia, "cnpj": co.cnpj,
+                          "inscricao_municipal": co.inscricao_municipal, "logradouro": co.logradouro, "numero": co.numero,
+                          "complemento": co.complemento, "bairro": co.bairro, "municipio": co.municipio, "uf": co.uf,
+                          "cep": co.cep},
             "opcoes": {"op_simp_nac": emi.OP_SIMP_NAC, "reg_esp_trib": emi.REG_ESP_TRIB, "reg_ap_trib_sn": emi.REG_AP_TRIB_SN,
-                       "motivos_cancelamento": emi.MOTIVOS_CANCELAMENTO}}
+                       "motivos_cancelamento": emi.MOTIVOS_CANCELAMENTO, "trib_issqn": emi.TRIB_ISSQN,
+                       "tp_imunidade": emi.TP_IMUNIDADE, "tp_ret_issqn": emi.TP_RET_ISSQN, "cst_pis_cofins": emi.CST_PIS_COFINS,
+                       "tp_ret_pis_cofins": emi.TP_RET_PIS_COFINS}}
 
 
 @router.get(P + "/nfse/emit-config")
@@ -345,14 +353,44 @@ class EnderecoIn(BaseModel):
 class TomadorIn(BaseModel):
     documento: str
     nome: str = Field(min_length=1, max_length=300)
+    inscricao_municipal: str | None = Field(None, max_length=15)
     email: str | None = Field(None, max_length=80)
+    telefone: str | None = Field(None, max_length=20)
     endereco: EnderecoIn | None = None
+
+
+
+class PisCofinsIn(BaseModel):
+    cst: str = Field(pattern=r"^\d{2}$")
+    base: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    aliq_pis: Decimal | None = Field(None, ge=0, le=Decimal("99.99"), decimal_places=2)
+    aliq_cofins: Decimal | None = Field(None, ge=0, le=Decimal("99.99"), decimal_places=2)
+    v_pis: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    v_cofins: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    tp_ret: str | None = Field(None, pattern=r"^[0-9]$")
+
+
+class TributosAproxIn(BaseModel):
+    tipo: str = Field(pattern=r"^(PERCENTUAL|VALOR|SIMPLES|NAO)$")
+    fed: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    est: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    mun: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    sn: Decimal | None = Field(None, ge=0, le=100, decimal_places=2)
+
+
+class IbsCbsIn(BaseModel):
+    c_ind_op: str | None = Field(None, pattern=r"^\d{6}$")
+    ind_dest: str = Field("0", pattern=r"^[01]$")
+    ind_final: str | None = Field(None, pattern=r"^[01]$")
+    cst: str | None = Field(None, pattern=r"^\d{3}$")
+    c_class_trib: str | None = Field(None, pattern=r"^\d{6}$")
 
 
 class EmissionIn(BaseModel):
     competencia: dt.date
     valor: Decimal = Field(gt=0, max_digits=15, decimal_places=2)
     descricao: str | None = Field(None, max_length=2000)
+    informacoes_complementares: str | None = Field(None, max_length=2000)
     tomador: TomadorIn | None = None
     c_trib_nac: str | None = Field(None, pattern=r"^\d{6}$")
     c_trib_mun: str | None = Field(None, pattern=r"^\d{3}$")
@@ -360,16 +398,67 @@ class EmissionIn(BaseModel):
     aliquota: Decimal | None = Field(None, ge=0, le=Decimal("9.99"))
     iss_retido: bool = False
     local_prestacao: str | None = Field(None, pattern=r"^\d{7}$")
+    desconto_incondicionado: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    desconto_condicionado: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    trib_issqn: str = Field("1", pattern=r"^[124]$")
+    tp_imunidade: str | None = Field(None, pattern=r"^[0-5]$")
+    tp_ret_issqn: str | None = Field(None, pattern=r"^[123]$")
+    pis_cofins: PisCofinsIn | None = None
+    ret_irrf: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    ret_csll: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    ret_cp: Decimal | None = Field(None, ge=0, max_digits=15, decimal_places=2)
+    tributos_aproximados: TributosAproxIn | None = None
+    ibscbs: IbsCbsIn | None = None
 
 
-@router.post(P + "/nfse/emissions", status_code=201)
-def create_emission(body: EmissionIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+def _emission_data(body: EmissionIn) -> dict:
     d = body.model_dump()
     if d.get("tomador") and d["tomador"].get("endereco"):
         d["tomador"]["endereco"]["cep"] = only_digits(d["tomador"]["endereco"]["cep"])
         if len(d["tomador"]["endereco"]["cep"]) != 8:
             raise DomainError("CEP do tomador deve ter 8 dígitos.")
-    em = emi.emit(ctx.db, ctx.company, ctx.user, d)
+    return d
+
+
+@router.post(P + "/nfse/emissions/preview")
+def preview_emission(body: EmissionIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    """Visualizar: monta e valida a DPS sem assinar nem transmitir (o número não é consumido)."""
+    out = emi.preview(ctx.db, ctx.company, _emission_data(body))
+    ctx.db.rollback()
+    return out
+
+
+@router.post(P + "/nfse/emissions", status_code=201)
+def create_emission(body: EmissionIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    em = emi.emit(ctx.db, ctx.company, ctx.user, _emission_data(body))
+    ctx.db.commit()
+    return emission_out(em)
+
+
+@router.get(P + "/nfse/emissions/load")
+def load_emitted_note(numero: str, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    """Carregar dados da nota fiscal: preenche a tela a partir de uma NFS-e já emitida (pelo número)."""
+    return emi.load_note(ctx.db, ctx.company, numero)
+
+
+@router.get(P + "/nfse/tomador")
+def find_tomador(documento: str, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    return emi.find_tomador(ctx.db, ctx.company, documento)
+
+
+@router.get(P + "/cep/{cep}")
+def find_cep(cep: str, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
+    return emi.lookup_cep(cep)
+
+
+class EmailIn(BaseModel):
+    para: list[str] = Field(min_length=1, max_length=5)
+
+
+@router.post(P + "/nfse/emissions/{em_id}/email")
+def email_emission(em_id: int, body: EmailIn, ctx: CompanyCtx = Depends(require("fiscal.emitir"))):
+    em = emi.emission(ctx.db, ctx.company, em_id)
+    emi.send_email(ctx.db, ctx.company, ctx.user, em, body.para)
     ctx.db.commit()
     return emission_out(em)
 

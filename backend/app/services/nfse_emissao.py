@@ -45,6 +45,21 @@ REG_AP_TRIB_SN = {"1": "Tributos federais e municipal pelo Simples Nacional",
                   "2": "Federais pelo Simples Nacional e ISSQN fora dele (sublimite)",
                   "3": "Federais e municipal fora do Simples Nacional (limite excedido)"}
 
+TRIB_ISSQN = {"1": "Operação tributável", "2": "Imunidade", "4": "Não incidência"}  # 3 (exportação) não é emitida aqui
+TP_IMUNIDADE = {"0": "Imunidade (tipo não informado)", "1": "Patrimônio, renda ou serviços entre entes (CF art. 150, VI, a)",
+                "2": "Templos de qualquer culto (VI, b)",
+                "3": "Partidos, sindicatos de trabalhadores, educação e assistência social sem fins lucrativos (VI, c)",
+                "4": "Livros, jornais e periódicos (VI, d)", "5": "Fonogramas e videofonogramas musicais (VI, e)"}
+TP_RET_ISSQN = {"1": "Não retido", "2": "Retido pelo tomador", "3": "Retido pelo intermediário"}
+CST_PIS_COFINS = {"00": "Nenhum", "01": "Tributável com alíquota básica", "02": "Tributável com alíquota diferenciada",
+                  "03": "Tributável por unidade de medida", "04": "Monofásica - revenda a alíquota zero",
+                  "05": "Substituição tributária", "06": "Alíquota zero", "07": "Isenta", "08": "Sem incidência",
+                  "09": "Com suspensão", "49": "Outras operações de saída", "99": "Outras operações"}
+TP_RET_PIS_COFINS = {"0": "PIS/COFINS/CSLL não retidos", "1": "PIS/COFINS retidos", "2": "PIS/COFINS não retidos",
+                     "3": "PIS/COFINS/CSLL retidos", "4": "PIS/COFINS retidos, CSLL não retida",
+                     "5": "PIS retido, COFINS/CSLL não retidos", "6": "COFINS retida, PIS/CSLL não retidos",
+                     "7": "PIS não retido, COFINS/CSLL retidos", "8": "PIS/COFINS não retidos, CSLL retida",
+                     "9": "COFINS não retida, PIS/CSLL retidos"}
 
 # ------------------------------------------------------------------ configuração
 
@@ -122,6 +137,29 @@ def _money(v: Decimal) -> str:
     return f"{Decimal(v).quantize(Decimal('0.01'))}"
 
 
+def _d(v) -> Decimal:
+    return Decimal(str(v)) if v not in (None, "") else Decimal("0")
+
+
+def totals(d: dict) -> dict:
+    """Totalizadores da tela: descontos, retenções (ISS retido + federais) e valor líquido."""
+    valor = _d(d.get("valor"))
+    desc = _d(d.get("desconto_incondicionado")) + _d(d.get("desconto_condicionado"))
+    pc = d.get("pis_cofins") or {}
+    tp = pc.get("tp_ret") or ""
+    fed = _d(d.get("ret_irrf")) + _d(d.get("ret_csll")) + _d(d.get("ret_cp"))
+    if tp in ("1", "3", "4", "5", "9"):
+        fed += _d(pc.get("v_pis"))
+    if tp in ("1", "3", "4", "6", "7"):
+        fed += _d(pc.get("v_cofins"))
+    iss = Decimal("0")
+    if d.get("tp_ret_issqn") in ("2", "3") and d.get("aliquota") not in (None, "") and (d.get("trib_issqn") or "1") == "1":
+        iss = ((valor - _d(d.get("desconto_incondicionado"))) * _d(d.get("aliquota")) / 100).quantize(Decimal("0.01"))
+    ret = fed + iss
+    return {"valor": valor, "descontos": desc, "retencoes_federais": fed, "iss_retido_estimado": iss, "retencoes": ret,
+            "liquido": valor - desc - ret}
+
+
 def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: datetime) -> tuple[str, bytes]:
     ident = dps_id(company.codigo_municipio_ibge, company.cnpj, cfg.serie, numero)
     root = etree.Element(f"{{{NS}}}DPS", nsmap={None: NS}, versao=cfg.versao)
@@ -148,6 +186,8 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
     if t:
         toma = _sub(inf, "toma")
         _sub(toma, "CNPJ" if len(t["documento"]) == 14 else "CPF", t["documento"])
+        if t.get("inscricao_municipal"):
+            _sub(toma, "IM", _clean(t["inscricao_municipal"], 15))
         _sub(toma, "xNome", _clean(t["nome"], 300))
         e = t.get("endereco")
         if e:
@@ -160,6 +200,8 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
             if e.get("complemento"):
                 _sub(end, "xCpl", _clean(e["complemento"], 156))
             _sub(end, "xBairro", _clean(e.get("bairro") or "Não informado", 60))
+        if t.get("telefone"):
+            _sub(toma, "fone", only_digits(t["telefone"])[:20])
         if t.get("email"):
             _sub(toma, "email", _clean(t["email"], 80))
     serv = _sub(inf, "serv")
@@ -171,19 +213,69 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
     _sub(cs, "xDescServ", _clean(d["descricao"], 2000))
     if d.get("c_nbs"):
         _sub(cs, "cNBS", d["c_nbs"])
+    if d.get("informacoes_complementares"):
+        _sub(_sub(serv, "infoCompl"), "xInfComp", _clean(d["informacoes_complementares"], 2000))
     val = _sub(inf, "valores")
     _sub(_sub(val, "vServPrest"), "vServ", _money(d["valor"]))
+    di, dc = _d(d.get("desconto_incondicionado")), _d(d.get("desconto_condicionado"))
+    if di > 0 or dc > 0:
+        dg = _sub(val, "vDescCondIncond")
+        if di > 0:
+            _sub(dg, "vDescIncond", _money(di))
+        if dc > 0:
+            _sub(dg, "vDescCond", _money(dc))
     trib = _sub(val, "trib")
     tm = _sub(trib, "tribMun")
-    _sub(tm, "tribISSQN", 1)
-    _sub(tm, "tpRetISSQN", 2 if d.get("iss_retido") else 1)
-    if d.get("aliquota") is not None:
+    trib_issqn = d.get("trib_issqn") or "1"
+    _sub(tm, "tribISSQN", trib_issqn)
+    if trib_issqn == "2":
+        _sub(tm, "tpImunidade", d.get("tp_imunidade") or "0")
+    tp_ret = d.get("tp_ret_issqn") or ("2" if d.get("iss_retido") else "1")
+    _sub(tm, "tpRetISSQN", tp_ret if trib_issqn == "1" else "1")
+    if trib_issqn == "1" and d.get("aliquota") not in (None, ""):
         _sub(tm, "pAliq", _money(d["aliquota"]))
+    pc = d.get("pis_cofins") or {}
+    fed = [(k, _d(d.get(k))) for k in ("ret_cp", "ret_irrf", "ret_csll")]
+    if pc.get("cst") or any(v > 0 for _, v in fed):
+        tf = _sub(trib, "tribFed")
+        if pc.get("cst"):
+            g = _sub(tf, "piscofins")
+            _sub(g, "CST", pc["cst"])
+            for key, tag in (("base", "vBCPisCofins"), ("aliq_pis", "pAliqPis"), ("aliq_cofins", "pAliqCofins"),
+                             ("v_pis", "vPis"), ("v_cofins", "vCofins")):
+                if pc.get(key) not in (None, ""):
+                    _sub(g, tag, _money(pc[key]))
+            if pc.get("tp_ret") not in (None, ""):
+                _sub(g, "tpRetPisCofins", pc["tp_ret"])
+        for key, tag in (("ret_cp", "vRetCP"), ("ret_irrf", "vRetIRRF"), ("ret_csll", "vRetCSLL")):
+            if _d(d.get(key)) > 0:
+                _sub(tf, tag, _money(d[key]))
     tot = _sub(trib, "totTrib")
-    if cfg.op_simp_nac == "3" and (cfg.data or {}).get("p_tot_trib_sn"):
-        _sub(tot, "pTotTribSN", _money(Decimal(str(cfg.data["p_tot_trib_sn"]))))
+    ta = d.get("tributos_aproximados") or {}
+    tipo = ta.get("tipo") or ("SIMPLES" if cfg.op_simp_nac == "3" and (cfg.data or {}).get("p_tot_trib_sn") else "NAO")
+    if tipo == "PERCENTUAL":
+        g = _sub(tot, "pTotTrib")
+        for k, tag in (("fed", "pTotTribFed"), ("est", "pTotTribEst"), ("mun", "pTotTribMun")):
+            _sub(g, tag, _money(_d(ta.get(k))))
+    elif tipo == "VALOR":
+        g = _sub(tot, "vTotTrib")
+        for k, tag in (("fed", "vTotTribFed"), ("est", "vTotTribEst"), ("mun", "vTotTribMun")):
+            _sub(g, tag, _money(_d(ta.get(k))))
+    elif tipo == "SIMPLES":
+        _sub(tot, "pTotTribSN", _money(_d(ta.get("sn")) if ta.get("sn") not in (None, "") else _d((cfg.data or {}).get("p_tot_trib_sn"))))
     else:
         _sub(tot, "indTotTrib", 0)  # não informa estimativa de tributos (Decreto 8.264/2014)
+    ib = d.get("ibscbs")
+    if ib and ib.get("c_ind_op"):
+        g = _sub(inf, "IBSCBS")
+        _sub(g, "finNFSe", 0)
+        if ib.get("ind_final") not in (None, ""):
+            _sub(g, "indFinal", ib["ind_final"])
+        _sub(g, "cIndOp", ib["c_ind_op"])
+        _sub(g, "indDest", ib.get("ind_dest") or "0")
+        sit = _sub(_sub(_sub(g, "valores"), "trib"), "gIBSCBS")
+        _sub(sit, "CST", ib["cst"])
+        _sub(sit, "cClassTrib", ib["c_class_trib"])
     return ident, etree.tostring(root, encoding="UTF-8", xml_declaration=False)
 
 
@@ -290,11 +382,8 @@ def _post(signer, url: str, payload: dict):
                        _ca())
 
 
-def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | None = None) -> NfseEmission:
-    """Monta, valida, assina e transmite a DPS. O número só é consumido se a DPS passar na validação do leiaute."""
-    now = now or datetime.now().astimezone()
+def _prepare(db: Session, company: Company, d: dict) -> tuple[NfseEmitConfig, dict, int]:
     cfg = config_for(db, company)
-    cert, signer = _signer(db, company, cfg)
     t = d.get("tomador")
     if t:
         doc = only_digits(t.get("documento"))
@@ -303,7 +392,7 @@ def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | 
         t["documento"] = doc
         if not (t.get("nome") or "").strip():
             raise DomainError("Informe o nome do tomador.")
-    if Decimal(d["valor"]) <= 0:
+    if _d(d.get("valor")) <= 0:
         raise DomainError("Informe o valor do serviço.")
     data = {**d, "c_trib_nac": d.get("c_trib_nac") or cfg.c_trib_nac, "c_trib_mun": d.get("c_trib_mun") or cfg.c_trib_mun,
             "c_nbs": d.get("c_nbs") or cfg.c_nbs, "descricao": d.get("descricao") or cfg.descricao,
@@ -311,10 +400,41 @@ def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | 
             "local_prestacao": d.get("local_prestacao") or company.codigo_municipio_ibge}
     if not data["descricao"]:
         raise DomainError("Descreva o serviço prestado.")
+    if not data["c_trib_nac"]:
+        raise DomainError("Informe o código de tributação nacional do serviço.")
+    if (data.get("trib_issqn") or "1") == "2" and data.get("tp_imunidade") in (None, ""):
+        raise DomainError("Informe o tipo de imunidade do ISS.")
+    if data.get("tp_ret_issqn") in ("2", "3") and not t:
+        raise DomainError("ISS retido exige o tomador identificado.")
+    tot = totals(data)
+    if tot["liquido"] < 0:
+        raise DomainError("Descontos e retenções somam mais que o valor do serviço.")
+    ib = data.get("ibscbs")
+    if ib and ib.get("c_ind_op") and not (ib.get("cst") and ib.get("c_class_trib")):
+        raise DomainError("IBS/CBS: informe também a situação tributária (CST) e a classificação tributária.")
     numero = cfg.next_number
     while db.scalar(select(NfseEmission.id).where(NfseEmission.company_id == company.id, NfseEmission.environment == cfg.environment,
                                                   NfseEmission.serie == cfg.serie, NfseEmission.numero == numero)):
         numero += 1
+    return cfg, data, numero
+
+
+def preview(db: Session, company: Company, d: dict, *, now: datetime | None = None) -> dict:
+    """Monta e valida a DPS sem assinar, sem transmitir e sem consumir o número."""
+    now = now or datetime.now().astimezone()
+    cfg, data, numero = _prepare(db, company, d)
+    ident, xml = build_dps(company, cfg, numero, data, now)
+    return {"serie": cfg.serie, "numero": numero, "ambiente": cfg.environment, "ambiente_nome": AMBIENTES[cfg.environment],
+            "dps_id": ident, "erros": validate(xml), "xml": xml.decode("utf-8"),
+            "totais": {k: str(v) for k, v in totals(data).items()}}
+
+
+def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | None = None) -> NfseEmission:
+    """Monta, valida, assina e transmite a DPS. O número só é consumido se a DPS passar na validação do leiaute."""
+    now = now or datetime.now().astimezone()
+    cert, signer = _signer(db, company, config_for(db, company))
+    cfg, data, numero = _prepare(db, company, d)
+    t = data.get("tomador")
     ident, xml = build_dps(company, cfg, numero, data, now)
     errs = validate(xml)
     if errs:
@@ -325,7 +445,7 @@ def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | 
         raise DomainError("A DPS assinada não passou na validação: " + "; ".join(errs[:3]))
     certs.log_use(db, cert, user, "assinatura", f"DPS série {cfg.serie} nº {numero}", company_id=company.id)
     em = NfseEmission(company_id=company.id, environment=cfg.environment, certificate_id=cert.id, serie=cfg.serie, numero=numero,
-                      dps_id=ident, status="ERRO", competencia=d["competencia"], valor=Decimal(d["valor"]),
+                      dps_id=ident, status="ERRO", competencia=d["competencia"], valor=_d(d["valor"]),
                       tomador_doc=t["documento"] if t else None, tomador_nome=_clean(t["nome"], 300) if t else None,
                       descricao=_clean(data["descricao"], 2000), dps_xml=signed.decode("utf-8"), messages=[],
                       created_by=user.id)
@@ -336,6 +456,142 @@ def emit(db: Session, company: Company, user: User, d: dict, *, now: datetime | 
     audit(db, user, "nfse.emitir", "nfse_emission", em.id, company_id=company.id,
           after={"serie": em.serie, "numero": em.numero, "valor": str(em.valor), "situacao": em.status, "ambiente": em.environment})
     return em
+
+
+# ------------------------------------------------------------------ apoio à tela de emissão
+
+def _t(el, name):
+    return dist._txt(el, name)
+
+
+def form_from_xml(xml: str) -> dict:
+    """Converte uma NFS-e (ou DPS) do padrão nacional nos campos da tela de emissão, para reaproveitar numa nova nota."""
+    doc = etree.fromstring(xml.encode("utf-8"), parser=dist.PARSER)
+    dps = dist._ln(doc, "infDPS")
+    if dps is None:
+        raise DomainError("O documento não tem a DPS da nota.")
+    out: dict = {}
+    toma = dist._ln(dps, "toma")
+    if toma is not None:
+        end = dist._ln(toma, "end")
+        out["tomador"] = {
+            "documento": dist._doc(toma), "nome": _t(toma, "xNome"), "inscricao_municipal": _t(toma, "IM"),
+            "email": _t(toma, "email"), "telefone": _t(toma, "fone"),
+            "endereco": {"cep": _t(end, "CEP"), "cod_municipio": _t(end, "cMun"), "logradouro": _t(end, "xLgr"),
+                         "numero": _t(end, "nro"), "complemento": _t(end, "xCpl"), "bairro": _t(end, "xBairro")}
+            if end is not None and dist._ln(end, "endNac") is not None else None}
+    cs = dist._ln(dps, "cServ")
+    out.update({"descricao": _t(cs, "xDescServ"), "c_trib_nac": _t(cs, "cTribNac"), "c_trib_mun": _t(cs, "cTribMun"),
+                "c_nbs": _t(cs, "cNBS"), "local_prestacao": _t(dps, "cLocPrestacao"),
+                "informacoes_complementares": _t(dps, "xInfComp"),
+                "valor": _t(dist._ln(dps, "vServPrest"), "vServ"), "desconto_incondicionado": _t(dps, "vDescIncond"),
+                "desconto_condicionado": _t(dps, "vDescCond")})
+    tm = dist._ln(dps, "tribMun")
+    out.update({"trib_issqn": _t(tm, "tribISSQN") or "1", "tp_imunidade": _t(tm, "tpImunidade"),
+                "tp_ret_issqn": _t(tm, "tpRetISSQN") or "1", "aliquota": _t(tm, "pAliq")})
+    pc = dist._ln(dps, "piscofins")
+    out["pis_cofins"] = {"cst": _t(pc, "CST"), "base": _t(pc, "vBCPisCofins"), "aliq_pis": _t(pc, "pAliqPis"),
+                         "aliq_cofins": _t(pc, "pAliqCofins"), "v_pis": _t(pc, "vPis"), "v_cofins": _t(pc, "vCofins"),
+                         "tp_ret": _t(pc, "tpRetPisCofins")} if pc is not None else None
+    out.update({"ret_irrf": _t(dps, "vRetIRRF"), "ret_csll": _t(dps, "vRetCSLL"), "ret_cp": _t(dps, "vRetCP")})
+    tt = dist._ln(dps, "totTrib")
+    if dist._ln(tt, "pTotTrib") is not None:
+        out["tributos_aproximados"] = {"tipo": "PERCENTUAL", "fed": _t(tt, "pTotTribFed"), "est": _t(tt, "pTotTribEst"),
+                                       "mun": _t(tt, "pTotTribMun")}
+    elif dist._ln(tt, "vTotTrib") is not None:
+        out["tributos_aproximados"] = {"tipo": "VALOR", "fed": _t(tt, "vTotTribFed"), "est": _t(tt, "vTotTribEst"),
+                                       "mun": _t(tt, "vTotTribMun")}
+    elif _t(tt, "pTotTribSN"):
+        out["tributos_aproximados"] = {"tipo": "SIMPLES", "sn": _t(tt, "pTotTribSN")}
+    else:
+        out["tributos_aproximados"] = {"tipo": "NAO"}
+    ib = dist._ln(dps, "IBSCBS")
+    out["ibscbs"] = {"c_ind_op": _t(ib, "cIndOp"), "ind_dest": _t(ib, "indDest"), "ind_final": _t(ib, "indFinal"),
+                     "cst": _t(dist._ln(ib, "gIBSCBS"), "CST"), "c_class_trib": _t(ib, "cClassTrib")} if ib is not None else None
+    return out
+
+
+def _emitted_docs(db: Session, company: Company):
+    return select(NfseDocument).where(NfseDocument.company_id == company.id, NfseDocument.direcao == "EMITIDA")
+
+
+def last_number(db: Session, company: Company) -> int | None:
+    nums = [int(n) for n in db.scalars(select(NfseDocument.numero).where(
+        NfseDocument.company_id == company.id, NfseDocument.direcao == "EMITIDA")) if n and n.isdigit()]
+    return max(nums) if nums else None
+
+
+def load_note(db: Session, company: Company, numero: str) -> dict:
+    """Dados de uma NFS-e já emitida pela empresa (pelo número da nota) para preencher uma nova."""
+    numero = only_digits(numero)
+    if not numero:
+        raise DomainError("Informe o número da nota.")
+    docs = [x for x in db.scalars(_emitted_docs(db, company).where(NfseDocument.numero.in_([numero, numero.lstrip("0")])))]
+    if not docs:
+        raise DomainError(f"A NFS-e nº {numero} emitida pela empresa não está no sistema. Importe-a em Fiscal › NFS-e "
+                          "(Ambiente Nacional ou XML).", status_code=404)
+    d = max(docs, key=lambda x: x.emissao or datetime.min.astimezone())
+    return {"origem": {"numero": d.numero, "chave": d.chave, "emissao": d.emissao, "situacao": d.situacao}, **form_from_xml(d.xml)}
+
+
+def find_tomador(db: Session, company: Company, documento: str) -> dict:
+    """Dados do tomador pela última nota emitida para ele (ou pelo cadastro de clientes)."""
+    from app.models import Party
+    doc = only_digits(documento)
+    if not ((len(doc) == 14 and valid_cnpj(doc)) or (len(doc) == 11 and valid_cpf(doc))):
+        raise DomainError("CPF/CNPJ inválido.")
+    d = db.scalars(_emitted_docs(db, company).where(NfseDocument.tomador_doc == doc)
+                   .order_by(NfseDocument.emissao.desc().nullslast()).limit(1)).first()
+    if d is not None:
+        t = form_from_xml(d.xml).get("tomador") or {}
+        if t.get("documento") == doc:
+            return {"fonte": f"NFS-e nº {d.numero}", **t}
+    p = db.scalar(select(Party).where(Party.company_id == company.id, Party.document == doc))
+    if p is not None:
+        return {"fonte": "cadastro de clientes", "documento": doc, "nome": p.name, "email": p.email, "telefone": p.phone,
+                "inscricao_municipal": None, "endereco": None}
+    raise DomainError("Tomador não encontrado nas notas nem no cadastro de clientes: preencha os dados.", status_code=404)
+
+
+def lookup_cep(cep: str) -> dict:
+    """Endereço pelo CEP no ViaCEP (serviço público gratuito); traz também o código IBGE do município."""
+    import httpx
+    cep = only_digits(cep)
+    if len(cep) != 8:
+        raise DomainError("CEP deve ter 8 dígitos.")
+    try:
+        r = httpx.get(f"https://viacep.com.br/ws/{cep}/json/", timeout=10)
+        data = r.json() if r.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError):
+        raise DomainError("Não foi possível consultar o CEP agora (sem conexão com o ViaCEP). Preencha o endereço.",
+                          status_code=503) from None
+    if not data or data.get("erro"):
+        raise DomainError("CEP não encontrado.", status_code=404)
+    return {"cep": cep, "logradouro": data.get("logradouro") or "", "bairro": data.get("bairro") or "",
+            "complemento": data.get("complemento") or "", "cod_municipio": data.get("ibge") or "",
+            "municipio": data.get("localidade") or "", "uf": data.get("uf") or ""}
+
+
+def send_email(db: Session, company: Company, user: User, em: NfseEmission, to: list[str]) -> None:
+    """Envia a NFS-e autorizada (XML anexo) ao tomador pelo SMTP do escritório."""
+    from app.services import mailer
+    if em.status != "AUTORIZADA" or not em.nfse_document_id:
+        raise DomainError("Só uma NFS-e autorizada pode ser enviada por e-mail.", status_code=409)
+    to = [x.strip() for x in to if x and x.strip()]
+    if not to or any(not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", x) for x in to):
+        raise DomainError("Informe um e-mail válido para o envio.")
+    doc = db.get(NfseDocument, em.nfse_document_id)
+    s = mailer.settings_for(db, company.office_id)
+    valor = f"{em.valor:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+    texto = (f"Prezado(a) {em.tomador_nome or 'cliente'},\n\n"
+             f"Segue a NFS-e nº {doc.numero} emitida por {company.razao_social} (CNPJ {company.cnpj}), "
+             f"competência {em.competencia:%m/%Y}, no valor de R$ {valor}.\n\n"
+             f"Chave de acesso: {em.chave}\nConsulte a autenticidade em https://www.nfse.gov.br/consultapublica\n\n"
+             "O XML da nota segue anexo.\n")
+    mailer.send(s, to, f"NFS-e nº {doc.numero} - {company.razao_social}", texto,
+                attachments=[(f"NFSe-{em.chave}.xml", doc.xml.encode("utf-8"), "application", "xml")])
+    em.messages = [*(em.messages or []), f"Enviada por e-mail para {', '.join(to)} em {datetime.now():%d/%m/%Y %H:%M}."]
+    audit(db, user, "nfse.enviar_email", "nfse_emission", em.id, company_id=company.id, after={"para": to})
 
 
 def _transmit(db, company, user, cfg, cert, signer, em: NfseEmission) -> None:

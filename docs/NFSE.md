@@ -63,6 +63,27 @@ competência da nota, o lançamento (origem "Notas fiscais") e o título no fina
   para não lançar a mesma receita duas vezes.
 
 ## 6. Emissão, consulta e cancelamento
+A tela **Nova NFS-e** segue os blocos do formulário das prefeituras:
+- **Identificação**: ambiente, série/número da DPS, última NFS-e emitida e **Carregar dados da nota fiscal nº**, que
+  copia tomador, serviço, códigos e tributação de uma nota já emitida e importada (competência, valor, descontos e
+  retenções ficam em branco para a nova nota).
+- **Prestador**: dados do cadastro da empresa e regimes da configuração (somente leitura).
+- **Tomador**: identificado (CPF/CNPJ, IM, nome, e-mail, telefone e endereço) ou não identificado. A lupa do CPF/CNPJ
+  busca na última nota emitida para ele ou no cadastro de clientes; a lupa do CEP consulta o ViaCEP (serviço público
+  gratuito, precisa de internet) e traz também o código IBGE do município.
+- **Serviço**: códigos nacional, municipal e NBS, local da prestação (município do prestador, do tomador ou outro),
+  descrição, valor, descontos incondicionado e condicionado e informações complementares.
+- **ISSQN**: operação tributável, imunidade (com o tipo) ou não incidência; retenção pelo tomador ou intermediário; alíquota.
+- **Tributação federal**: CST do PIS/COFINS, base, alíquotas e valores (calculados ao digitar, editáveis), tipo de
+  retenção, IRRF, CSLL e contribuição previdenciária retidos.
+- **Valor aproximado dos tributos**: percentuais, valores, percentual do Simples Nacional ou não informar.
+- **IBS/CBS**: opcional; indicador da operação (cIndOp), CST, classificação tributária (cClassTrib), destinatário e
+  consumidor final. Só os códigos vão na DPS; os valores são calculados pela SEFIN. Não há tabela oficial embutida:
+  use a do portal da NFS-e ou carregue de uma nota anterior.
+- **Totalizadores**: valor, descontos, retenções federais, ISS retido estimado e líquido.
+- **Visualizar** monta e valida a DPS no XSD sem assinar, sem transmitir e sem usar o número. **Emitir e enviar por
+  e-mail** envia ao tomador, depois da autorização, o XML da NFS-e pelo SMTP do escritório (Administração › Segurança).
+
 - Antes de consumir o número, a DPS é validada nos XSDs oficiais (v1.01). Depois é assinada e enviada.
 - Rejeição: a mensagem da SEFIN aparece na nota; corrija e emita de novo (o número rejeitado não é reaproveitado).
 - Falha de conexão: a nota fica "erro de comunicação". **Consultar** verifica se a DPS chegou a virar NFS-e e, se não
@@ -75,9 +96,7 @@ Se o Windows/Python não reconhecer a cadeia de certificados do gov.br, informe 
 ICP-Brasil em `CI_NFSE_CA_BUNDLE` (ou use o mesmo de `CI_ESOCIAL_CA_BUNDLE`). A verificação TLS nunca é desligada.
 
 ## Limitações atuais
-- Operação tributável no município com tomador no Brasil (CPF/CNPJ). Exportação de serviços, imunidade, isenção,
-  exigibilidade suspensa, deduções/reduções da base e retenções federais (PIS, COFINS, CSLL, IRRF, CP) devem ser emitidas
-  no emissor nacional enquanto isso.
+- Tomador no Brasil (CPF/CNPJ) ou não identificado. Exportação de serviços (tomador no exterior), exigibilidade
+  suspensa, deduções/reduções da base, obra, evento e intermediário devem ser emitidos no emissor nacional.
+- O DANFSe (PDF) é gerado pelo portal nacional; o e-mail leva o XML e a chave para consulta pública.
 - Substituição de NFS-e e pedido de análise fiscal para cancelamento fora do prazo: pelo portal da NFS-e.
-- O total aproximado de tributos (Lei 12.741/2012) só é informado para optantes do Simples com o percentual na
-  configuração; nos demais casos vai como "não informado".
