@@ -37,6 +37,30 @@ class TableReport:
     columns: list[Col]
     rows: list[Row] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    # Bloco de assinaturas ao final: (nome, cargo/qualificação)
+    signatures: list[tuple[str, str]] = field(default_factory=list)
+
+
+BLANK = "_" * 40
+
+
+def signatures(company) -> list[dict]:
+    """Assinaturas das demonstrações: representante legal e contador (com CRC), a partir do cadastro da empresa.
+
+    CPFs não são impressos. Campos não cadastrados saem em branco para assinatura manual.
+    """
+    crc = (company.contador_crc or "").strip()
+    return [
+        {"nome": (company.responsavel_nome or "").strip() or None, "cargo": "Representante legal",
+         "faltando": not (company.responsavel_nome or "").strip()},
+        {"nome": (company.contador_nome or "").strip() or None,
+         "cargo": f"Contador(a) - CRC {crc}" if crc else "Contador(a) - CRC ____________",
+         "faltando": not ((company.contador_nome or "").strip() and crc)},
+    ]
+
+
+def signature_pairs(company) -> list[tuple[str, str]]:
+    return [(s["nome"] or "", s["cargo"]) for s in signatures(company)]
 
 
 def _d(v) -> str:
@@ -77,6 +101,11 @@ def to_csv(t: TableReport) -> bytes:
         w.writerow([("  " * r.indent if i == 0 else "") + _cell_text(c, v) for i, (c, v) in enumerate(zip(t.columns, r.cells))])
     for n in t.notes:
         w.writerow([n])
+    if t.signatures:
+        w.writerow([])
+        w.writerow([BLANK for _ in t.signatures])
+        w.writerow([name for name, _ in t.signatures])
+        w.writerow([role for _, role in t.signatures])
     return buf.getvalue().encode("utf-8-sig")
 
 
@@ -119,6 +148,12 @@ def to_xlsx(t: TableReport) -> bytes:
         ws.append([n])
     if any(c.kind == "dc" for c in t.columns):
         ws.append(["Colunas D/C: valores positivos = saldo devedor; negativos = saldo credor."])
+    if t.signatures:
+        ws.append([])
+        ws.append([])
+        ws.append([BLANK for _ in t.signatures])
+        ws.append([name for name, _ in t.signatures])
+        ws.append([role for _, role in t.signatures])
     for i, c in enumerate(t.columns, start=1):
         width = max([len(c.label)] + [len(_cell_text(c, r.cells[i - 1])) + r.indent * 2 for r in t.rows] or [10])
         ws.column_dimensions[ws.cell(row=header_row, column=i).column_letter].width = min(max(width + 2, 10), 70)
@@ -167,6 +202,15 @@ def to_pdf(t: TableReport) -> bytes:
     story.append(table)
     for n in t.notes:
         story += [Spacer(1, 3 * mm), Paragraph(n, small)]
+    if t.signatures:
+        sig = styles["BodyText"].clone("sig", fontSize=8.5, leading=11, alignment=1)
+        esc = lambda x: x.replace("&", "&amp;").replace("<", "&lt;")  # noqa: E731
+        cells = [[Paragraph(f"{'_' * 45}<br/><b>{esc(name)}</b><br/>{esc(role)}" if name else f"{'_' * 45}<br/>&nbsp;<br/>{esc(role)}", sig)
+                  for name, role in t.signatures]]
+        sig_table = Table(cells, colWidths=[doc.width / len(t.signatures)] * len(t.signatures))
+        sig_table.setStyle(TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP")]))
+        sig_table.keepWithPrevious = True
+        story += [Spacer(1, 18 * mm), sig_table]
     story += [Spacer(1, 4 * mm), Paragraph(f"Gerado em {datetime.now().strftime('%d/%m/%Y %H:%M')} pelo Contábil Inteligente.", small)]
     doc.build(story)
     return buf.getvalue()
@@ -244,7 +288,12 @@ def journal_table(entries: list, company: str, start, end) -> TableReport:
     t = TableReport("Livro Diário", company, period(start, end),
                     [Col("Data / lançamento / conta"), Col("Histórico"), Col("Débito", "money"), Col("Crédito", "money")])
     for e in entries:
-        t.rows.append(Row([f"{_d(e['data'])} - Nº {e['numero']}" + (" (estornado)" if e["status"] == "ESTORNADO" else ""), e["historico"], None, None], bold=True))
+        label = f"{_d(e['data'])} - Nº {e['numero']} - {e.get('origem_descricao') or e['origem']}"
+        if e.get("conciliado"):
+            label += " (conciliado)"
+        if e["status"] == "ESTORNADO":
+            label += " (estornado)"
+        t.rows.append(Row([label, e["historico"], None, None], bold=True))
         for p in e["partidas"]:
             t.rows.append(Row([f"{p['codigo']} {p['conta']}", "", p["debito"] if Decimal(str(p["debito"])) else None,
                                p["credito"] if Decimal(str(p["credito"])) else None], indent=1))

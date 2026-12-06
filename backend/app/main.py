@@ -24,6 +24,7 @@ log = logging.getLogger("contabil")
 async def _esocial_poller(seconds: int):
     """Consulta periodicamente os lotes enviados ao eSocial até que sejam processados."""
     from app.services.esocial import poll_pending_batches
+    from app.services.esocial_import import resume_due_jobs
 
     while True:
         await asyncio.sleep(seconds)
@@ -31,11 +32,20 @@ async def _esocial_poller(seconds: int):
             await asyncio.to_thread(poll_pending_batches)
         except Exception as ex:  # nunca derruba o servidor; o usuário pode consultar manualmente
             log.warning("Consulta automática do eSocial falhou: %s", type(ex).__name__)
+        try:
+            await asyncio.to_thread(resume_due_jobs)  # buscas pausadas pelo limite diário ou pelos dias 1 a 7
+        except Exception as ex:  # noqa: BLE001
+            log.warning("Retomada da busca no eSocial falhou: %s", type(ex).__name__)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     seconds = get_settings().esocial_poll_seconds
+    if seconds > 0:
+        from app.services.esocial_import import recover_interrupted_jobs
+
+        with contextlib.suppress(Exception):
+            await asyncio.to_thread(recover_interrupted_jobs)
     task = asyncio.create_task(_esocial_poller(seconds)) if seconds > 0 else None
     yield
     if task:

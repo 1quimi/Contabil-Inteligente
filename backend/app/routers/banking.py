@@ -85,8 +85,9 @@ def list_imports(ctx: CompanyCtx = Depends(require("banco.ver"))):
 
 # ------------------------------------------------------------------ movimentações
 
-def tx_out(t: BankTransaction, accounts: dict) -> dict:
+def tx_out(t: BankTransaction, accounts: dict, db=None) -> dict:
     sa = accounts.get(t.suggested_account_id)
+    posted = banking.posting_info(db, t) if db is not None and t.status in (TxStatus.CONTABILIZADO, TxStatus.CONCILIADO) else None
     return {
         "id": t.id, "bank_account_id": t.bank_account_id, "import_id": t.import_id, "fitid": t.fitid, "data": t.date, "valor": t.amount,
         "tipo": t.trntype, "descricao": t.description, "documento": t.checknum, "status": t.status.value,
@@ -96,7 +97,7 @@ def tx_out(t: BankTransaction, accounts: dict) -> dict:
                      "natureza": t.suggested_nature.value if t.suggested_nature else None,
                      "confianca": t.confidence, "nivel": t.confidence_level.value if t.confidence_level else None,
                      "motivo": t.classification_reason, "regra_id": t.rule_id},
-        "lancamento_id": t.journal_entry_id, "motivo_ignorado": t.ignore_reason,
+        "lancamento_id": t.journal_entry_id, "motivo_ignorado": t.ignore_reason, "contabilizacao": posted,
     }
 
 
@@ -122,7 +123,7 @@ def list_transactions(bank_account_id: int | None = None, status: TxStatus | Non
     total = ctx.db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = list(ctx.db.scalars(stmt.order_by(BankTransaction.date.desc(), BankTransaction.id.desc()).limit(min(limit, 1000)).offset(offset)))
     accs = {a.id: a for a in ctx.db.scalars(select(Account).where(Account.id.in_({r.suggested_account_id for r in rows if r.suggested_account_id} or {0})))}
-    return {"total": total, "itens": [tx_out(t, accs) for t in rows]}
+    return {"total": total, "itens": [tx_out(t, accs, ctx.db) for t in rows]}
 
 
 def _tx(ctx: CompanyCtx, tx_id: int) -> BankTransaction:
@@ -163,6 +164,40 @@ def approve(tx_id: int, body: ApproveIn, ctx: CompanyCtx = Depends(require("banc
         reclassified = banking.reclassify_pending(ctx.db, ctx.company_id)
     ctx.db.commit()
     return {"lancamento_id": entry.id, "lancamento_numero": entry.number, "regra_id": rule_id, "reclassificadas": reclassified}
+
+
+class EditIn(BaseModel):
+    account_id: int
+    cost_center_id: int | None = None
+    history: str | None = None
+    nature: TxNature | None = None
+    reason: str | None = Field(None, max_length=500)
+
+
+@router.post("/bank-transactions/{tx_id}/edit")
+def edit(tx_id: int, body: EditIn, ctx: CompanyCtx = Depends(require("banco.classificar"))):
+    """Corrige conta, centro de custo ou histórico de uma movimentação já contabilizada (estorno + novo lançamento)."""
+    t = _tx(ctx, tx_id)
+    if body.nature in (TxNature.RECEITA, TxNature.DESPESA):
+        acc = ctx.db.get(Account, body.account_id)
+        if acc and nature_from_account(acc) != body.nature:
+            raise DomainError("A natureza informada não corresponde ao tipo da conta escolhida.")
+    entry = banking.edit_transaction(ctx.db, ctx.company_id, ctx.user, t, body.account_id, body.cost_center_id,
+                                     (body.history or "").strip() or None, body.nature, body.reason)
+    ctx.db.commit()
+    return {"lancamento_id": entry.id, "lancamento_numero": entry.number}
+
+
+class UndoIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@router.post("/bank-transactions/{tx_id}/undo")
+def undo(tx_id: int, body: UndoIn, ctx: CompanyCtx = Depends(require("banco.classificar"))):
+    """Estorna o lançamento da movimentação; ela volta para pendente e pode ser classificada de novo."""
+    rev = banking.undo_transaction(ctx.db, ctx.company_id, ctx.user, _tx(ctx, tx_id), body.reason)
+    ctx.db.commit()
+    return {"estorno_numero": rev.number}
 
 
 class BatchApproveIn(BaseModel):

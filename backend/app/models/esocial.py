@@ -125,3 +125,41 @@ class ESocialBatch(Base):
     sent_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ESocialDownload(Base):
+    """Evento já existente no eSocial, baixado pela consulta oficial ou lido de um arquivo XML, para importação."""
+
+    __tablename__ = "esocial_downloads"
+    __table_args__ = (UniqueConstraint("company_id", "event_id"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    environment: Mapped[int] = mapped_column(Integer)
+    source: Mapped[str] = mapped_column(String(10))  # ESOCIAL (download) ou ARQUIVO (XML enviado)
+    event_type: Mapped[str] = mapped_column(String(6))
+    event_id: Mapped[str] = mapped_column(String(40))
+    receipt: Mapped[str | None] = mapped_column(String(40))
+    xml: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(10))  # BAIXADO, IMPORTADO, IGNORADO, ERRO
+    message: Mapped[str | None] = mapped_column(String(500))
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)  # resumo lido do evento (CPF, período, nome...)
+    employee_id: Mapped[int | None] = mapped_column(ForeignKey("employees.id"))
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ESocialImportJob(Base):
+    """Busca de eventos no eSocial (consulta de identificadores + download), executada em segundo plano."""
+
+    __tablename__ = "esocial_import_jobs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    status: Mapped[str] = mapped_column(String(12))  # RODANDO, CONCLUIDA, ERRO
+    params: Mapped[dict] = mapped_column(JSONType, default=dict)
+    progress: Mapped[str | None] = mapped_column(String(300))
+    log: Mapped[list] = mapped_column(JSONType, default=list)
+    counts: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

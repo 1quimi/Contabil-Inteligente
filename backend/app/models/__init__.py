@@ -63,6 +63,8 @@ from app.models.esocial import (  # noqa: F401
     CertSource,
     ESocialBatch,
     ESocialConfig,
+    ESocialDownload,
     ESocialEvent,
+    ESocialImportJob,
     ESocialStatus,
 )

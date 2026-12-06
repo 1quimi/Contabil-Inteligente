@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, field_validator, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
@@ -51,6 +51,13 @@ class AccountUpdate(BaseModel):
     referencial_code: str | None = None
     system_key: str | None = None
     is_active: bool | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v):
+        if v is None or len(v.strip()) < 2:
+            raise ValueError("Informe o nome da conta (mínimo 2 caracteres).")
+        return v.strip()[:200]
 
 
 def acc_out(a: Account) -> dict:

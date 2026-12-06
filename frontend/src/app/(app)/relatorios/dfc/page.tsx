@@ -1,7 +1,7 @@
 "use client";
 import { Fragment, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { ExportButtons, PeriodFilter, PrintButton, ReportTitle, yearStart } from "@/components/report-bits";
+import { ExportButtons, PeriodFilter, PrintButton, ReportTitle, yearStart, Signatures } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Card, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -45,6 +45,7 @@ function Dfc({ cid }: { cid: number }) {
             </tbody>
           </Table>
           <p className="mt-2 text-xs text-slate-500">A atividade de cada linha vem do grupo DFC da conta de contrapartida (configurável no plano de contas). Transferências entre disponibilidades não são fluxo.</p>
+          <Signatures cid={cid} />
         </Card>
       )}
     </div>

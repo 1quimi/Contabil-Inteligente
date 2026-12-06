@@ -13,6 +13,9 @@ from app.models import (
     Confidence,
     Direction,
     EntryOrigin,
+    EntryStatus,
+    JournalEntry,
+    JournalLine,
     MatchType,
     OfxImport,
     Reconciliation,
@@ -23,7 +26,7 @@ from app.models import (
 )
 from app.services.classifier import Classifier, learn, nature_from_account, rule_pattern
 from app.services.common import DomainError, audit, only_digits, snapshot
-from app.services.ledger import LineInput, create_entry
+from app.services.ledger import LineInput, create_entry, ensure_open, reverse_entry
 from app.services.ofx import BANKS, OfxStatement, normalize_account_number, parse_ofx
 
 
@@ -176,6 +179,70 @@ def post_transaction(db: Session, company_id: int, user: User, tx: BankTransacti
         learn(db, company_id, tx, acc, cost_center_id, final_nature)
     db.flush()
     return entry
+
+
+EDIT_REASON = "Correção da classificação da movimentação bancária"
+
+
+def posting_info(db: Session, tx: BankTransaction) -> dict | None:
+    """Lançamento contábil ligado à movimentação (gerado por ela ou conciliado) e a contrapartida usada."""
+    entry = db.get(JournalEntry, tx.journal_entry_id) if tx.journal_entry_id else None
+    if entry is None:
+        rec = db.scalar(select(Reconciliation).where(Reconciliation.bank_transaction_id == tx.id))
+        line = db.get(JournalLine, rec.journal_line_id) if rec else None
+        entry = db.get(JournalEntry, line.entry_id) if line else None
+    if entry is None:
+        return None
+    ba = db.get(BankAccount, tx.bank_account_id)
+    others = [l for l in entry.lines if l.account_id != ba.ledger_account_id]
+    counter = others[0] if len(others) == 1 else None
+    acc = db.get(Account, counter.account_id) if counter else None
+    return {"lancamento_id": entry.id, "numero": entry.number, "origem": entry.origin.value, "historico": entry.history,
+            "account_id": acc.id if acc else None, "codigo": acc.code if acc else None, "conta": acc.name if acc else None,
+            "centro_custo_id": counter.cost_center_id if counter else None,
+            "editavel": entry.origin == EntryOrigin.BANCO and entry.status == EntryStatus.CONTABILIZADO}
+
+
+def edit_transaction(db: Session, company_id: int, user: User, tx: BankTransaction, account_id: int,
+                     cost_center_id: int | None, history: str | None, nature: TxNature | None = None,
+                     reason: str | None = None):
+    """Altera a classificação de uma movimentação já contabilizada.
+
+    Lançamentos contabilizados não são apagados: o lançamento anterior é estornado (com o motivo) e um novo
+    lançamento é gerado com a conta, o centro de custo e o histórico corrigidos. Data e valor continuam os do extrato.
+    """
+    if tx.status == TxStatus.PENDENTE:
+        return post_transaction(db, company_id, user, tx, account_id, cost_center_id, history, nature=nature)
+    if tx.status == TxStatus.IGNORADO:
+        raise DomainError("A movimentação está desconsiderada; restaure-a antes de classificar.", status_code=409)
+    if tx.status == TxStatus.CONCILIADO:
+        raise DomainError("Esta movimentação foi conciliada com um lançamento já existente. Desfaça a conciliação "
+                          "para classificá-la de outra forma, ou corrija o lançamento original.", status_code=409)
+    entry = db.get(JournalEntry, tx.journal_entry_id) if tx.journal_entry_id else None
+    if entry is None:
+        raise DomainError("Lançamento da movimentação não encontrado.", status_code=404)
+    if entry.origin != EntryOrigin.BANCO:
+        raise DomainError("Esta movimentação foi baixada por outro módulo (financeiro ou folha). "
+                          "Use \"Desfazer\" para estorná-la e depois classifique de novo.", status_code=409)
+    ensure_open(db, company_id, tx.date)
+    old = posting_info(db, tx)
+    motive = (reason or "").strip() or EDIT_REASON
+    reverse_entry(db, company_id, entry.id, user, motive, reversal_date=entry.date)
+    db.refresh(tx)
+    new = post_transaction(db, company_id, user, tx, account_id, cost_center_id, history, nature=nature)
+    audit(db, user, "movimentacao.editar", "bank_transaction", tx.id, company_id=company_id,
+          before={"lancamento": old["numero"], "conta": old["codigo"], "centro_custo_id": old["centro_custo_id"], "historico": old["historico"]},
+          after={"lancamento": new.number, "conta_id": account_id, "centro_custo_id": cost_center_id, "historico": new.history, "motivo": motive})
+    return new
+
+
+def undo_transaction(db: Session, company_id: int, user: User, tx: BankTransaction, reason: str) -> JournalEntry:
+    """Estorna o lançamento gerado pela movimentação; ela volta a ficar pendente."""
+    if tx.status != TxStatus.CONTABILIZADO or not tx.journal_entry_id:
+        raise DomainError("Só movimentações contabilizadas podem ser desfeitas por aqui.", status_code=409)
+    rev = reverse_entry(db, company_id, tx.journal_entry_id, user, reason)
+    db.refresh(tx)
+    return rev
 
 
 def create_rule_from_tx(db: Session, company_id: int, user: User, tx: BankTransaction, account_id: int,

@@ -1,5 +1,6 @@
 "use client";
 import { useMemo, useState } from "react";
+import { Pencil } from "lucide-react";
 import { useApp, useData } from "@/components/app-context";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Button, Card, Field, Input, Loading, Modal, PageHeader, Select, Table, cx, td, th } from "@/components/ui";
@@ -22,7 +23,7 @@ function PlanoContas({ cid }: { cid: number }) {
   const [tab, setTab] = useState<"contas" | "centros" | "historicos">("contas");
   return (
     <div>
-      <PageHeader title="Plano de contas" subtitle="Contas sintéticas agrupam; somente contas analíticas recebem lançamentos." />
+      <PageHeader title="Plano de contas" subtitle="Contas sintéticas agrupam; somente contas analíticas recebem lançamentos. Clique no nome de uma conta para renomeá-la." />
       <div className="mb-4 flex gap-1 border-b border-slate-200">
         {([["contas", "Contas"], ["centros", "Centros de custo, departamentos e projetos"], ["historicos", "Históricos padronizados"]] as const).map(([k, l]) => (
           <button key={k} onClick={() => setTab(k)} className={cx("-mb-px border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-900 font-medium text-navy-900" : "border-transparent text-slate-500")}>{l}</button>
@@ -53,13 +54,17 @@ function Contas({ cid, canEdit }: { cid: number; canEdit: boolean }) {
         <tbody>{rows.map((a) => (
           <tr key={a.id} className={cx(!a.ativa && "opacity-50")}>
             <td className={td + " num"}>{a.codigo}</td>
-            <td className={td} style={{ paddingLeft: 12 + (a.nivel - 1) * 14 }}><span className={a.analitica ? "" : "font-semibold"}>{a.nome}</span> {!a.ativa && <Badge>inativa</Badge>}</td>
+            <td className={td} style={{ paddingLeft: 12 + (a.nivel - 1) * 14 }}>
+              {canEdit
+                ? <button className={cx("group inline-flex items-center gap-1.5 text-left hover:text-navy-700", !a.analitica && "font-semibold")} title="Editar nome e dados da conta" onClick={() => setEdit(a)}>
+                    {a.nome}<Pencil size={13} className="shrink-0 text-slate-400 group-hover:text-navy-700" /></button>
+                : <span className={a.analitica ? "" : "font-semibold"}>{a.nome}</span>} {!a.ativa && <Badge>inativa</Badge>}</td>
             <td className={td}>{TYPES[a.tipo]}</td>
             <td className={td}>{a.natureza}</td>
             <td className={td + " text-xs"}>{a.grupo_dre ? DRE_GROUPS[a.grupo_dre] : ""}</td>
             <td className={td + " text-xs"}>{a.referencial || <span className="text-slate-400">—</span>}</td>
             <td className={td + " text-xs text-slate-500"}>{a.funcao}</td>
-            <td className={td + " text-right"}>{canEdit && <button className="text-navy-700 hover:underline" onClick={() => setEdit(a)}>Editar</button>}</td>
+            <td className={td + " text-right"}>{canEdit && <button className="inline-flex items-center gap-1 text-navy-700 hover:underline" onClick={() => setEdit(a)}><Pencil size={14} /> Editar</button>}</td>
           </tr>))}</tbody>
       </Table>
       {creating && <NovaConta cid={cid} contas={data!} onClose={() => setCreating(false)} onSaved={() => { setCreating(false); refresh(); }} />}
@@ -124,7 +129,7 @@ function EditarConta({ cid, conta, onClose, onSaved }: any) {
     <Modal open onClose={onClose} title={`Editar ${conta.codigo}`}>
       <div className="space-y-3">
         {err && <Alert>{err}</Alert>}
-        <Field label="Nome"><Input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="Nome da conta"><Input autoFocus value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Código referencial RFB"><Input value={f.referencial_code} onChange={(e) => setF({ ...f, referencial_code: e.target.value })} /></Field>
         {["RECEITA", "DESPESA"].includes(conta.tipo) && (
           <Field label="Grupo da DRE"><Select value={f.dre_group} onChange={(e) => setF({ ...f, dre_group: e.target.value })}><option value="">—</option>{Object.entries(DRE_GROUPS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
@@ -135,7 +140,7 @@ function EditarConta({ cid, conta, onClose, onSaved }: any) {
         </Field>
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={f.is_active} onChange={(e) => setF({ ...f, is_active: e.target.checked })} /> Conta ativa</label>
         <p className="text-xs text-slate-500">Código, tipo e conta superior não são alteráveis para preservar a rastreabilidade dos lançamentos.</p>
-        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save}>Salvar</Button></div>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button onClick={save} disabled={f.name.trim().length < 2}>Salvar</Button></div>
       </div>
     </Modal>
   );

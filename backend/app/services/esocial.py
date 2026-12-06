@@ -40,7 +40,7 @@ from app.models import (
     WorkerKind,
 )
 from app.services import certificates as certs
-from app.services.common import DomainError, audit, only_digits
+from app.services.common import DomainError, audit, only_digits, valid_cnpj
 from app.services.payroll_calc import notice_days
 
 URLS = {
@@ -55,6 +55,11 @@ NS_CONSULTA_WS = "http://www.esocial.gov.br/servicos/empregador/lote/eventos/env
 ACTION_ENVIO = NS_ENVIO_WS + "/ServicoEnviarLoteEventos/EnviarLoteEventos"
 ACTION_CONSULTA = NS_CONSULTA_WS + "/ServicoConsultarLoteEventos/ConsultarLoteEventos"
 LOTACAO = "LOT01"
+
+
+def lotacao(cfg) -> str:
+    """Código da lotação tributária: o já existente no eSocial (importado) ou o padrão do sistema."""
+    return (cfg.data or {}).get("cod_lotacao") or LOTACAO
 
 MOTIVO_DESLIG = {"SEM_JUSTA_CAUSA": "02", "JUSTA_CAUSA": "01", "PEDIDO_DEMISSAO": "07", "TERMINO_CONTRATO": "06", "ACORDO": "33"}
 TIPO_DEP = {DependentRelation.CONJUGE: "01", DependentRelation.COMPANHEIRO: "02", DependentRelation.FILHO: "03",
@@ -95,8 +100,6 @@ def config_problems(db: Session, company: Company, cfg: ESocialConfig) -> list[s
         p.append("Classificação tributária (Tabela 08) não informada.")
     if not cfg.fpas or not cfg.cod_tercs:
         p.append("FPAS e código de terceiros (Tabela 04) não informados.")
-    if not cfg.cnpj_sindicato:
-        p.append("CNPJ do sindicato da categoria não informado.")
     if not cfg.start_period:
         p.append("Mês de início das informações no eSocial não informado.")
     if not company.cnae_principal:
@@ -109,13 +112,18 @@ def config_problems(db: Session, company: Company, cfg: ESocialConfig) -> list[s
     return p
 
 
-def employee_problems(e: Employee) -> list[str]:
+SIND_PROBLEM = "CNPJ do sindicato da categoria (no cadastro do funcionário ou na configuração do eSocial; se a empresa já enviou admissões, a importação do eSocial preenche sozinho)"
+
+
+def employee_problems(e: Employee, cfg: ESocialConfig | None = None) -> list[str]:
     d = e.esocial or {}
     p = []
     if e.kind == WorkerKind.SOCIO:
         if not e.birth_date:
             p.append("data de nascimento")
         return p
+    if not d.get("cnpj_sindicato") and not (cfg and cfg.cnpj_sindicato):
+        p.append(SIND_PROBLEM)
     for k, label in (("sexo", "sexo"), ("raca_cor", "raça/cor"), ("grau_instr", "grau de instrução"), ("logradouro", "logradouro"),
                      ("cep", "CEP"), ("cod_municipio", "código IBGE do município"), ("uf", "UF"), ("dsc_jorn", "descrição da jornada")):
         if not d.get(k):
@@ -144,8 +152,8 @@ def clean_employee_data(data: dict) -> dict:
             raise DomainError("CEP deve ter 8 dígitos.")
         if k == "cod_municipio" and len(v) != 7:
             raise DomainError("Código IBGE do município deve ter 7 dígitos.")
-        if k == "cnpj_sindicato" and len(v) != 14:
-            raise DomainError("CNPJ do sindicato deve ter 14 dígitos.")
+        if k == "cnpj_sindicato" and not valid_cnpj(v):
+            raise DomainError("CNPJ do sindicato inválido (confira os 14 dígitos).")
         out[k] = v
     return out
 
@@ -162,13 +170,15 @@ def _new_id(db: Session, company: Company) -> str:
 
 
 def _store(db: Session, company: Company, user: User | None, event_type: str, reference: str, description: str, data: dict,
-           *, employee_id: int | None = None, period: str | None = None) -> ESocialEvent:
+           *, employee_id: int | None = None, period: str | None = None, skip_sent: bool = False) -> ESocialEvent | None:
     cfg = config_for(db, company)
     current = db.scalars(select(ESocialEvent).where(ESocialEvent.company_id == company.id, ESocialEvent.reference == reference,
                                                     ESocialEvent.environment == cfg.environment,
                                                     ESocialEvent.status != ESocialStatus.SUBSTITUIDO)).all()
     for ev in current:
         if ev.status in (ESocialStatus.ENVIADO, ESocialStatus.ACEITO):
+            if skip_sent:
+                return None
             raise DomainError(f"{event_type} já transmitido para esta referência ({ev.status.value.lower()}). "
                               "Retificação de eventos aceitos ainda não está disponível no sistema; faça-a no portal do eSocial.",
                               status_code=409)
@@ -207,19 +217,23 @@ def generate_tables(db: Session, company: Company, user: User) -> list[ESocialEv
     out = [
         _store(db, company, user, "S-1000", "S-1000", "Informações do empregador",
                {"iniValid": cfg.start_period, "classTrib": cfg.class_trib, "indDesFolha": cfg.ind_des_folha,
-                "indOptRegEletron": cfg.ind_opt_reg_eletron}),
+                "indOptRegEletron": cfg.ind_opt_reg_eletron}, skip_sent=True),
     ]
     rat = None
     if ps and ps.rat_pct in (Decimal("1"), Decimal("2"), Decimal("3")):
         rat = int(ps.rat_pct)
     out.append(_store(db, company, user, "S-1005", f"S-1005:{company.cnpj}", "Estabelecimento matriz",
                       {"cnpj": company.cnpj, "iniValid": cfg.start_period, "cnae": company.cnae_principal,
-                       "aliqRat": rat, "fap": ps.fap.quantize(Decimal("0.0001")) if (ps and rat) else None}))
-    out.append(_store(db, company, user, "S-1020", f"S-1020:{LOTACAO}", "Lotação tributária da empresa",
-                      {"codLotacao": LOTACAO, "iniValid": cfg.start_period, "fpas": cfg.fpas, "codTercs": cfg.cod_tercs}))
+                       "aliqRat": rat, "fap": ps.fap.quantize(Decimal("0.0001")) if (ps and rat) else None}, skip_sent=True))
+    out.append(_store(db, company, user, "S-1020", f"S-1020:{lotacao(cfg)}", "Lotação tributária da empresa",
+                      {"codLotacao": lotacao(cfg), "iniValid": cfg.start_period, "fpas": cfg.fpas, "codTercs": cfg.cod_tercs}, skip_sent=True))
     for r in RUBRICAS.values():
         out.append(_store(db, company, user, "S-1010", f"S-1010:{r.codigo}", f"Rubrica {r.codigo} - {r.descricao}",
-                          {"rubrica": r, "ideTabRubr": ID_TABELA, "iniValid": cfg.start_period}))
+                          {"rubrica": r, "ideTabRubr": ID_TABELA, "iniValid": cfg.start_period}, skip_sent=True))
+    # Tabelas já transmitidas (ou importadas do eSocial) não são geradas de novo; só o que falta.
+    out = [e for e in out if e is not None]
+    if not out:
+        raise DomainError("As tabelas já foram transmitidas ao eSocial; não há o que gerar.", status_code=409)
     audit(db, user, "esocial.gerar_tabelas", "company", company.id, company_id=company.id, after={"eventos": len(out)})
     return out
 
@@ -240,10 +254,13 @@ def _contract_data(db: Session, company: Company, cfg: ESocialConfig, e: Employe
     determinado = e.contract_type in (ContractType.DETERMINADO, ContractType.EXPERIENCIA)
     if determinado and not e.contract_end:
         raise DomainError("Contrato por prazo determinado sem data de término.")
+    sind = d.get("cnpj_sindicato") or cfg.cnpj_sindicato
+    if not sind:
+        raise DomainError(f"Falta o {SIND_PROBLEM}.")
     return {"cargo": job, "cbo": cbo, "codCateg": _categ(e), "salario": salary, "tpContr": 2 if determinado else 1,
             "dtTerm": e.contract_end if determinado else None, "cnpjEstab": company.cnpj, "qtdHrsSem": e.weekly_hours,
             "tpJornada": int(d.get("tp_jornada") or 9), "dscJorn": d.get("dsc_jorn"), "tmpParc": 0,
-            "cnpjSindicato": d.get("cnpj_sindicato") or cfg.cnpj_sindicato, "dtBase": cfg.data_base,
+            "cnpjSindicato": sind, "dtBase": cfg.data_base,
             "aprendiz": e.contract_type == ContractType.APRENDIZ}
 
 
@@ -259,7 +276,7 @@ def generate_admission(db: Session, company: Company, user: User, emp_id: int) -
     e = _employee(db, company, emp_id)
     if e.kind != WorkerKind.EMPREGADO:
         raise DomainError("Sócios (pró-labore) não têm admissão no eSocial; entram na remuneração (S-1200).")
-    probs = employee_problems(e)
+    probs = employee_problems(e, cfg)
     if probs:
         raise DomainError("Complete o cadastro do funcionário para o eSocial: " + ", ".join(probs) + ".")
     d = e.esocial
@@ -354,7 +371,7 @@ def generate_termination(db: Session, company: Company, user: User, run_id: int)
     proj = date.fromordinal(end.toordinal() + notice_days(e.admission_date, end)) if indenizado else None
     data = {"cpf": e.cpf, "matricula": e.registration, "mtvDeslig": MOTIVO_DESLIG[tipo], "dtDeslig": end,
             "indPagtoAPI": indenizado, "dtProjFimAPI": proj, "ideDmDev": dm_dev(run),
-            "estabLot": {"cnpj": company.cnpj, "codLotacao": LOTACAO}, "itens": _items(slip, "RESCISAO"),
+            "estabLot": {"cnpj": company.cnpj, "codLotacao": lotacao(cfg)}, "itens": _items(slip, "RESCISAO"),
             "indSimples": _ind_simples(cfg)}
     return _store(db, company, user, "S-2299", f"S-2299:emp:{e.id}", f"Desligamento de {e.name} em {end:%d/%m/%Y}", data,
                   employee_id=e.id)
@@ -399,7 +416,7 @@ def generate_remuneration(db: Session, company: Company, user: User, period: str
                              "matricula": e.registration if e.kind == WorkerKind.EMPREGADO else None})
         if not devs:
             continue
-        data = {"cpf": e.cpf, "indApuracao": ind, "perApur": per, "estabLot": {"cnpj": company.cnpj, "codLotacao": LOTACAO},
+        data = {"cpf": e.cpf, "indApuracao": ind, "perApur": per, "estabLot": {"cnpj": company.cnpj, "codLotacao": lotacao(cfg)},
                 "demonstrativos": devs, "indSimples": _ind_simples(cfg),
                 "infoComplem": {"nome": e.name, "dtNascto": e.birth_date} if e.kind == WorkerKind.SOCIO else None}
         out.append(_store(db, company, user, "S-1200", f"S-1200:{per}:emp:{e.id}", f"Remuneração de {e.name} ({per})", data,
@@ -458,7 +475,7 @@ def pending_suggestions(db: Session, company: Company) -> list[dict]:
         if e.kind != WorkerKind.EMPREGADO:
             continue
         if f"S-2200:emp:{e.id}" not in refs:
-            out.append({"tipo": "S-2200", "id": e.id, "descricao": f"Admissão de {e.name}", "pendencias": employee_problems(e)})
+            out.append({"tipo": "S-2200", "id": e.id, "descricao": f"Admissão de {e.name}", "pendencias": employee_problems(e, cfg)})
         for h in db.scalars(select(EmployeeEvent).where(EmployeeEvent.employee_id == e.id,
                                                         EmployeeEvent.kind.in_(["SALARIO", "CARGO", "AFASTAMENTO", "RETORNO"]))
                             .order_by(EmployeeEvent.date, EmployeeEvent.id)):

@@ -1,7 +1,7 @@
 "use client";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
-import { ExportButtons, PrintButton, ReportTitle } from "@/components/report-bits";
+import { ExportButtons, PrintButton, ReportTitle, Signatures } from "@/components/report-bits";
 import { CompanyPage } from "@/components/shell";
 import { Alert, Badge, Card, Field, Input, Loading, PageHeader, Table, cx, td, th } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -68,6 +68,7 @@ function Balanco({ cid }: { cid: number }) {
             <div><span className="text-slate-500">Patrimônio líquido</span><div className="num font-semibold">{amount(data.totais.patrimonio_liquido)}</div></div>
             <div><span className="text-slate-500">Comparativo</span><div>{hasCmp && (data.fechado_comparativo ? <Badge tone="green">fecha</Badge> : <Badge tone="red">não fecha</Badge>)}</div></div>
           </div>
+          <Signatures cid={cid} />
         </Card>
       )}
     </div>

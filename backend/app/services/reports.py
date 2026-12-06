@@ -2,10 +2,21 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models import Account, AccountType, DreGroup, EntryOrigin, JournalEntry, JournalLine
+from app.models import (
+    Account,
+    AccountType,
+    BankTransaction,
+    DreGroup,
+    EntryOrigin,
+    JournalEntry,
+    JournalLine,
+    Reconciliation,
+    ReconMethod,
+    TxStatus,
+)
 from app.services.common import DomainError, money
 from app.services.ledger import Movement, movements
 
@@ -223,18 +234,45 @@ def income_statement(db: Session, company_id: int, start: date, end: date,
 
 # ------------------------------------------------------------------ Diário e Razão
 
+ORIGIN_LABELS = {
+    "MANUAL": "Manual", "BANCO": "Extrato bancário (OFX)", "ESTORNO": "Estorno", "ENCERRAMENTO": "Encerramento",
+    "RATEIO": "Rateio", "FINANCEIRO": "Financeiro", "FOLHA": "Folha de pagamento",
+}
+
+
 def journal_book(db: Session, company_id: int, start: date, end: date) -> list[dict]:
-    entries = db.scalars(
+    """Livro Diário: todos os lançamentos do período, de qualquer origem (manuais, gerados pelo extrato,
+    conciliados, financeiro, folha, estornos e encerramento), em ordem cronológica."""
+    entries = list(db.scalars(
         select(JournalEntry).options(selectinload(JournalEntry.lines).selectinload(JournalLine.account))
         .where(JournalEntry.company_id == company_id, JournalEntry.date.between(start, end))
         .order_by(JournalEntry.date, JournalEntry.number)
-    )
+    ))
+    recs: dict[int, set] = {}
+    for entry_id, method in db.execute(
+        select(JournalLine.entry_id, Reconciliation.method).join(Reconciliation, Reconciliation.journal_line_id == JournalLine.id)
+        .where(JournalLine.entry_id.in_([e.id for e in entries] or [0]))
+    ):
+        recs.setdefault(entry_id, set()).add(method)
     return [{
         "id": e.id, "numero": e.number, "data": e.date, "historico": e.history, "origem": e.origin.value,
+        "origem_descricao": ORIGIN_LABELS.get(e.origin.value, e.origin.value),
+        "bancario": e.origin == EntryOrigin.BANCO or e.id in recs,
+        "conciliado": any(m != ReconMethod.GERADO for m in recs.get(e.id, ())),
         "status": e.status.value, "total": e.total, "documento": e.document,
         "partidas": [{"codigo": l.account.code, "conta": l.account.name, "debito": l.debit, "credito": l.credit,
                       "centro_custo_id": l.cost_center_id} for l in e.lines],
     } for e in entries]
+
+
+def journal_pending_bank(db: Session, company_id: int, start: date, end: date) -> dict:
+    """Movimentações importadas do extrato que ainda não viraram lançamento (por isso ainda não estão no Diário)."""
+    count, total = db.execute(
+        select(func.count(), func.coalesce(func.sum(func.abs(BankTransaction.amount)), 0))
+        .where(BankTransaction.company_id == company_id, BankTransaction.status == TxStatus.PENDENTE,
+               BankTransaction.date.between(start, end))
+    ).one()
+    return {"pendentes": count, "valor": money(Decimal(total))}
 
 
 def general_ledger(db: Session, company_id: int, account_id: int, start: date, end: date) -> dict:

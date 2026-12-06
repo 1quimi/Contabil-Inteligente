@@ -35,7 +35,7 @@ class Employee(Base):
     __table_args__ = (UniqueConstraint("company_id", "registration"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
-    registration: Mapped[str] = mapped_column(String(20))  # matrícula
+    registration: Mapped[str] = mapped_column(String(30))  # matrícula
     kind: Mapped[WorkerKind] = mapped_column(Enum(WorkerKind, name="worker_kind"))
     name: Mapped[str] = mapped_column(String(200))
     cpf: Mapped[str] = mapped_column(EncryptedString(300))

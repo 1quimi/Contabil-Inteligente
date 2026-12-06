@@ -61,6 +61,8 @@ Simplificações conhecidas (documentadas na tela ou aqui):
 - Assinatura XMLDSig (RSA-SHA256), lotes de até 50 eventos por grupo, envio SOAP com TLS mútuo, consulta do protocolo
   (automática a cada 2 minutos e manual), recibos e ocorrências por evento
 - Produção restrita por padrão; produção exige confirmação expressa
+- Importação do que já está no eSocial (download oficial ou XMLs do sistema anterior): configuração, rubricas,
+  funcionários com histórico e folhas enviadas como histórico somente leitura
 - Requisitos de ativação: [docs/ESOCIAL.md](ESOCIAL.md)
 
 Ainda não disponível (fazer no portal do eSocial enquanto isso):
