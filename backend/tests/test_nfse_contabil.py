@@ -238,3 +238,11 @@ def test_rebuild_after_deleting_all_entries(admin, company):
     assert len(limpo["movimentos"]) == 3  # nota 40, recebimento da nota 40 e nota 41
     assert not any(m["estorno"] for m in limpo["movimentos"])
     assert all(m["historico"].startswith("Estorno do lançamento") for m in razao["movimentos"] if m["estorno"])
+    # Apagar estornos: o razão fica só com os lançamentos atuais, mesmo saldo, e as notas continuam lançadas
+    r = admin.post(f"{c}/entries/purge-reversals", json={"reason": "Limpar o livro", "confirmacao": "APAGAR"})
+    assert r.status_code == 200 and r.json()["bloqueados"] == 0, r.text
+    final = admin.get(f"{c}/reports/ledger/{clientes['id']}", params=q).json()
+    assert final["saldo_final"] == razao["saldo_final"] and len(final["movimentos"]) == 3 and final["omitidos"] == 0
+    notas = admin.get(f"{c}/nfse/documents", params={"start": "2025-12-01", "end": "2025-12-31"}).json()["notas"]
+    assert {d["contabil"]["situacao"] for d in notas} == {"LANCADA"}
+    assert admin.post(f"{c}/nfse/accounting/post", json={"relancar_estornadas": True}).json()["lancadas"] == 0

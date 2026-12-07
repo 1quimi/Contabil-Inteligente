@@ -211,3 +211,66 @@ def test_reverse_all_entries_updates_trial_balance(admin, company):
     assert bal.status_code == 200, bal.text
     assert all(Decimal(str(x["saldo_atual"]["valor"])) == 0 for x in bal.json()["linhas"]), bal.json()["linhas"]
     assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "CANCELADO"
+
+
+def test_purge_reversed_pairs(admin, company, db):
+    """Apagar estornos: some o par lançamento + estorno, os saldos não mudam, a auditoria guarda o conteúdo e a numeração
+    não é reaproveitada. Lançamento ativo, período encerrado e SQL direto sem o expurgo continuam protegidos."""
+    from tests.test_finance import _party, _title
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    keep = post_entry(admin, company, "2026-03-02", "Venda que fica", [
+        {"account_id": k["caixa"]["id"], "debit": "300"}, {"account_id": k["receita_vendas"]["id"], "credit": "300"}])
+    gone = post_entry(admin, company, "2026-03-03", "Venda duplicada", [
+        {"account_id": k["caixa"]["id"], "debit": "80"}, {"account_id": k["receita_vendas"]["id"], "credit": "80"}])
+    f = _party(admin, company)
+    t = _title(admin, company, amount="1000.00", due_date="2026-03-10", issue_date="2026-03-01",
+               account_id=k["despesa_servicos_terceiros"]["id"], party_id=f["id"])[0]
+    assert admin.post(f"{c}/titles/{t['id']}/settlements", json={"date": "2026-03-10", "principal": "1000"}).status_code == 201
+    # Fevereiro: par estornado em período que depois é encerrado (fica)
+    old = post_entry(admin, company, "2026-02-05", "Antigo", [
+        {"account_id": k["caixa"]["id"], "debit": "10"}, {"account_id": k["receita_vendas"]["id"], "credit": "10"}])
+    assert admin.post(f"{c}/entries/{old['id']}/reverse", json={"reason": "Teste antigo"}).status_code == 201
+    assert admin.post(f"{c}/periods/2026/1/close").status_code == 200
+    assert admin.post(f"{c}/periods/2026/2/close").status_code == 200
+    assert admin.post(f"{c}/entries/{gone['id']}/reverse", json={"reason": "Duplicada"}).status_code == 201
+    # título: estorna a baixa e depois o título (dois pares, um deles de baixa)
+    ativos = admin.get(f"{c}/entries", params={"status": "ATIVOS", "start": "2026-03-01", "end": "2026-03-31"}).json()["itens"]
+    ids = sorted((e["id"] for e in ativos if e["id"] != keep["id"]), reverse=True)  # baixa antes do título
+    r = admin.post(f"{c}/entries/reverse-batch", json={"ids": ids, "reason": "Refazer"})
+    assert r.json()["estornados"] == 2, r.text
+    bal_before = admin.get(f"{c}/reports/trial-balance", params={"start": "2026-01-01", "end": "2026-12-31"}).json()["linhas"]
+    max_before = max(e["numero"] for e in admin.get(f"{c}/entries", params={"limit": 500}).json()["itens"])
+
+    prev = admin.get(f"{c}/entries/purge-reversals/preview").json()
+    assert prev["pares"] == 3 and prev["bloqueados"] == 1 and prev["motivos_bloqueio"] == {"período encerrado": 1}, prev
+    body = {"reason": "Limpar o livro", "confirmacao": "excluir"}
+    assert admin.post(f"{c}/entries/purge-reversals", json=body).status_code == 422
+    r = admin.post(f"{c}/entries/purge-reversals", json={**body, "confirmacao": "APAGAR"})
+    assert r.status_code == 200 and r.json()["pares"] == 3 and r.json()["lancamentos"] == 6, r.text
+
+    itens = admin.get(f"{c}/entries", params={"limit": 500}).json()["itens"]
+    assert {e["historico"] for e in itens if e["data"].startswith("2026-03")} == {"Venda que fica"}
+    assert sum(1 for e in itens if e["data"].startswith("2026-02")) == 2  # período encerrado não muda
+    bal_after = admin.get(f"{c}/reports/trial-balance", params={"start": "2026-01-01", "end": "2026-12-31"}).json()["linhas"]
+    nz = lambda rows: {x["codigo"]: x["saldo_atual"] for x in rows if Decimal(str(x["saldo_atual"]["valor"])) != 0}
+    assert nz(bal_after) == nz(bal_before) and nz(bal_after)
+    t2 = admin.get(f"{c}/titles/{t['id']}").json()
+    assert t2["status"] == "CANCELADO"
+    # auditoria com o conteúdo do par
+    row = db.execute(text("SELECT before FROM audit_log WHERE action = 'lancamento.apagar_estorno' "
+                          f"AND entity_id = '{gone['id']}'")).scalar()
+    assert row["lancamento"]["historico"] == "Venda duplicada" and row["estorno"]["partidas"]
+    # numeração nunca reaproveitada
+    new = post_entry(admin, company, "2026-03-20", "Depois do expurgo", [
+        {"account_id": k["caixa"]["id"], "debit": "5"}, {"account_id": k["receita_vendas"]["id"], "credit": "5"}])
+    assert new["numero"] == max_before + 1
+    # sem o expurgo ligado, o banco continua recusando
+    with pytest.raises(DBAPIError, match="CI_IMUTAVEL"):
+        db.execute(text(f"DELETE FROM journal_lines WHERE entry_id = {keep['id']}"))
+    db.rollback()
+    db.execute(text("SELECT set_config('ci.expurgo_estornos', 'on', true)"))
+    with pytest.raises(DBAPIError, match="CI_IMUTAVEL"):  # lançamento ativo não sai nem com o expurgo ligado
+        db.execute(text(f"DELETE FROM journal_entries WHERE id = {keep['id']}"))
+    db.rollback()
+    assert admin.post(f"{c}/entries/purge-reversals", json={**body, "confirmacao": "APAGAR"}).status_code == 409

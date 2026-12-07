@@ -149,7 +149,8 @@ def _next_number(db: Session, company_id: int) -> int:
     # Bloqueia a linha da empresa para serializar a numeração sequencial.
     db.execute(select(Company.id).where(Company.id == company_id).with_for_update())
     n = db.scalar(select(func.max(JournalEntry.number)).where(JournalEntry.company_id == company_id))
-    return (n or 0) + 1
+    purged = db.scalar(select(Company.last_purged_entry_number).where(Company.id == company_id))
+    return max(n or 0, purged or 0) + 1
 
 
 def create_entry(

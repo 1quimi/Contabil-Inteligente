@@ -32,6 +32,7 @@
 - Lançamentos: "Excluir todos os lançamentos" do filtro (período, origem, histórico) por estorno em lote, com motivo,
   confirmação digitada e auditoria (baixas antes dos títulos; encerramento fica de fora); lista mostra só os ativos por padrão
 - Balancete com as contas clicáveis (abre o razão do período); razão com estornos identificados e opção de ocultar os pares
+- "Apagar estornos" em Lançamentos: apaga de vez os pares lançamento + estorno de períodos abertos (saldos não mudam; conteúdo guardado na auditoria; numeração não reaproveitada; o PostgreSQL só aceita a exclusão dentro do expurgo — migração 0010)
   estornados no período; rotina com "lançar de novo as notas cujo lançamento foi excluído"
 - Transferências entre contas próprias; fluxo de caixa realizado e projetado; inadimplência por faixa de atraso
 - DFC (método direto, atividade configurável por conta), DMPL, DLPA e notas explicativas redigidas pelo contador

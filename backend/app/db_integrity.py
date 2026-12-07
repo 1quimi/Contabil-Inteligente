@@ -117,3 +117,68 @@ DROP TRIGGER IF EXISTS trg_entry_balance ON journal_lines;
 CREATE CONSTRAINT TRIGGER trg_entry_balance AFTER INSERT ON journal_lines
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION ci_entry_balance_check();
 """
+
+
+# Expurgo de pares lançamento + estorno (migração 0010). Fora disso, as regras acima continuam valendo: a exclusão só é
+# aceita quando a própria transação liga ci.expurgo_estornos e o lançamento é um estornado ou um estorno de período não
+# encerrado. Pares assim somam zero em todas as contas, então os saldos não mudam.
+PURGE_SQL = r"""
+CREATE OR REPLACE FUNCTION ci_purge_ok(p_company int, p_status text, p_reversal_of int, p_date date) RETURNS boolean AS $$
+BEGIN
+  RETURN COALESCE(current_setting('ci.expurgo_estornos', true), '') = 'on'
+    AND (p_status = 'ESTORNADO' OR p_reversal_of IS NOT NULL)
+    AND NOT EXISTS (SELECT 1 FROM accounting_periods p
+                    WHERE p.company_id = p_company AND p.year = EXTRACT(YEAR FROM p_date)::int
+                      AND p.month = EXTRACT(MONTH FROM p_date)::int AND p.status = 'ENCERRADO');
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ci_line_guard() RETURNS trigger AS $$
+DECLARE e RECORD;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    SELECT company_id, status::text AS status, reversal_of_id, date INTO e FROM journal_entries WHERE id = OLD.entry_id;
+    IF FOUND AND ci_purge_ok(e.company_id, e.status, e.reversal_of_id, e.date) THEN
+      RETURN OLD;
+    END IF;
+  END IF;
+  RAISE EXCEPTION 'CI_IMUTAVEL: registros de % não podem ser alterados ou excluídos', TG_TABLE_NAME
+    USING ERRCODE = 'P0001';
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS trg_lines_immutable ON journal_lines;
+CREATE TRIGGER trg_lines_immutable BEFORE UPDATE OR DELETE ON journal_lines
+  FOR EACH ROW EXECUTE FUNCTION ci_line_guard();
+
+CREATE OR REPLACE FUNCTION ci_entry_guard() RETURNS trigger AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    IF ci_purge_ok(OLD.company_id, OLD.status::text, OLD.reversal_of_id, OLD.date) THEN
+      RETURN OLD;
+    END IF;
+    RAISE EXCEPTION 'CI_IMUTAVEL: lançamentos contábeis não podem ser excluídos; utilize estorno'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NEW.company_id <> OLD.company_id OR NEW.number <> OLD.number OR NEW.date <> OLD.date
+     OR NEW.history <> OLD.history OR NEW.total <> OLD.total OR NEW.origin <> OLD.origin
+     OR NEW.reversal_of_id IS DISTINCT FROM OLD.reversal_of_id
+     OR NEW.document IS DISTINCT FROM OLD.document THEN
+    RAISE EXCEPTION 'CI_IMUTAVEL: lançamento contabilizado não pode ser alterado; utilize estorno'
+      USING ERRCODE = 'P0001';
+  END IF;
+  IF NEW.status <> OLD.status AND NOT (OLD.status = 'CONTABILIZADO' AND NEW.status = 'ESTORNADO'
+       AND OLD.reversed_by_id IS NULL AND NEW.reversed_by_id IS NOT NULL) THEN
+    RAISE EXCEPTION 'CI_IMUTAVEL: transição de status inválida' USING ERRCODE = 'P0001';
+  END IF;
+  IF NEW.status = OLD.status AND NEW.reversed_by_id IS DISTINCT FROM OLD.reversed_by_id THEN
+    RAISE EXCEPTION 'CI_IMUTAVEL: vínculo de estorno inválido' USING ERRCODE = 'P0001';
+  END IF;
+  RETURN NEW;
+END $$ LANGUAGE plpgsql;
+"""
+
+PURGE_DOWN_SQL = r"""
+DROP TRIGGER IF EXISTS trg_lines_immutable ON journal_lines;
+CREATE TRIGGER trg_lines_immutable BEFORE UPDATE OR DELETE ON journal_lines
+  FOR EACH ROW EXECUTE FUNCTION ci_block_change();
+DROP FUNCTION IF EXISTS ci_line_guard();
+"""

@@ -24,7 +24,7 @@ from app.models import (
     Nature,
     StandardHistory,
 )
-from app.services import ledger
+from app.services import ledger, purge_reversals
 from app.services.common import DomainError, audit, snapshot
 
 router = APIRouter(prefix="/api/companies/{company_id}", tags=["contabilidade"])
@@ -374,6 +374,27 @@ def reverse_all(body: ReverseAllIn, ctx: CompanyCtx = Depends(require("contabil.
                  "origem": body.origin.value if body.origin else "todas", "motivo": body.reason})
     ctx.db.commit()
     return {"estornados": done, "nao_estornados": len(errors), "mensagens": list(errors.values())[:50]}
+
+
+class PurgeReversalsIn(BaseModel):
+    start: date | None = None
+    end: date | None = None
+    reason: str = Field(min_length=5, max_length=500)
+    confirmacao: str
+
+
+@router.get("/entries/purge-reversals/preview")
+def purge_reversals_preview(start: date | None = None, end: date | None = None,
+                            ctx: CompanyCtx = Depends(require("contabil.reabrir"))):
+    return purge_reversals.preview(ctx.db, ctx.company_id, start, end)
+
+
+@router.post("/entries/purge-reversals")
+def purge_reversals_(body: PurgeReversalsIn, ctx: CompanyCtx = Depends(require("contabil.reabrir"))):
+    """Apaga de vez os pares lançamento + estorno do filtro (somam zero; os saldos não mudam). Fica registrado na auditoria."""
+    out = purge_reversals.purge(ctx.db, ctx.company_id, ctx.user, body.start, body.end, body.reason, body.confirmacao)
+    ctx.db.commit()
+    return out
 
 
 # ------------------------------------------------------------------ períodos
