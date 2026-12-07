@@ -3,8 +3,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy.orm import Session, aliased
 
 from app.models import (
     Account,
@@ -294,6 +294,23 @@ def reverse_entry(
 
 # ---------------------------------------------------------------- saldos
 
+def not_closing():
+    """Condição SQL: fora os lançamentos de encerramento do exercício e os estornos deles. Um encerramento estornado
+    soma zero com o seu estorno; tirar só um dos dois dobraria (ou zeraria) o resultado do ano."""
+    orig = aliased(JournalEntry)
+    return and_(JournalEntry.origin != EntryOrigin.ENCERRAMENTO,
+                ~exists().where(orig.id == JournalEntry.reversal_of_id, orig.origin == EntryOrigin.ENCERRAMENTO))
+
+
+def closing_entry_ids(db: Session, company_id: int) -> set[int]:
+    """Ids dos lançamentos de encerramento e dos estornos deles."""
+    ids = set(db.scalars(select(JournalEntry.id).where(JournalEntry.company_id == company_id,
+                                                       JournalEntry.origin == EntryOrigin.ENCERRAMENTO)))
+    if ids:
+        ids |= set(db.scalars(select(JournalEntry.id).where(JournalEntry.reversal_of_id.in_(ids))))
+    return ids
+
+
 @dataclass
 class Movement:
     previous: Decimal = Decimal("0")  # saldo anterior (débito - crédito)
@@ -321,7 +338,7 @@ def movements(
         .group_by(JournalLine.account_id)
     )
     if exclude_closing:
-        q = q.where(JournalEntry.origin != EntryOrigin.ENCERRAMENTO)
+        q = q.where(not_closing())
     out = {}
     for aid, prev, d, c in db.execute(q):
         out[aid] = Movement(money(prev), money(d), money(c))

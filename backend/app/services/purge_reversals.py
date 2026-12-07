@@ -3,7 +3,6 @@
 Um lançamento estornado e o seu estorno somam zero em todas as contas. Apagar o par não muda nenhum saldo; só limpa o
 Diário, o Razão e a lista de lançamentos. Regras:
 - só pares em que os dois lançamentos estão em período aberto (o que foi encerrado não muda);
-- lançamentos de encerramento do exercício não entram;
 - um par ligado a uma transferência bancária ou a uma baixa ainda ativa fica como está;
 - cada par apagado fica registrado na auditoria com o conteúdo completo (data, histórico, contas e valores);
 - a numeração nunca é reaproveitada (companies.last_purged_entry_number).
@@ -41,7 +40,7 @@ CONFIRMATION = "APAGAR"
 def _pairs(db: Session, company_id: int, start: date | None, end: date | None) -> list[tuple[JournalEntry, JournalEntry]]:
     stmt = select(JournalEntry).where(
         JournalEntry.company_id == company_id, JournalEntry.status == EntryStatus.ESTORNADO,
-        JournalEntry.reversed_by_id.is_not(None), JournalEntry.origin != EntryOrigin.ENCERRAMENTO,
+        JournalEntry.reversed_by_id.is_not(None),
     ).options(selectinload(JournalEntry.lines).selectinload(JournalLine.account))
     if start:
         stmt = stmt.where(JournalEntry.date >= start)

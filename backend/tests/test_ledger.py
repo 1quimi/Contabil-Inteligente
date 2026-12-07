@@ -274,3 +274,21 @@ def test_purge_reversed_pairs(admin, company, db):
         db.execute(text(f"DELETE FROM journal_entries WHERE id = {keep['id']}"))
     db.rollback()
     assert admin.post(f"{c}/entries/purge-reversals", json={**body, "confirmacao": "APAGAR"}).status_code == 409
+
+
+def test_reversed_closing_does_not_inflate_dashboard(admin, company):
+    """Encerramento do exercício estornado: o painel, a DRE e o Fator R não podem contar só o estorno (o resultado do ano
+    caía inteiro em dezembro e o acumulado saía em dobro)."""
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    post_entry(admin, company, "2026-11-10", "Serviço", [
+        {"account_id": k["caixa"]["id"], "debit": "1000"}, {"account_id": k["receita_vendas"]["id"], "credit": "1000"}])
+    r = admin.post(f"{c}/fiscal-years/2026/close")
+    assert r.status_code in (200, 201), r.text
+    for e in admin.get(f"{c}/entries", params={"origin": "ENCERRAMENTO"}).json()["itens"]:
+        assert admin.post(f"{c}/entries/{e['id']}/reverse", json={"reason": "Refazer apuração"}).status_code == 201
+    d = admin.get(f"{c}/dashboard", params={"year": 2026, "month": 12}).json()
+    assert Decimal(str(d["receitas_mes"])) == 0 and Decimal(str(d["resultado_mes"])) == 0, d
+    assert Decimal(str(d["resultado_acumulado_ano"])) == Decimal("1000"), d
+    nov = next(x for x in d["serie_mensal"] if x["mes"] == "2026-11")
+    assert Decimal(str(nov["receitas"])) == Decimal("1000")

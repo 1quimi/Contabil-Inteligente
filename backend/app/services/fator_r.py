@@ -39,6 +39,7 @@ from app.models import (
 )
 from app.services import nfse
 from app.services.common import DomainError, audit
+from app.services.ledger import not_closing
 
 ZERO = Decimal("0")
 LIMITE = Decimal("0.28")
@@ -84,7 +85,7 @@ def accounting_revenue(db: Session, company: Company, first: date, last: date) -
         select(month, func.sum(JournalLine.credit - JournalLine.debit))
         .join(JournalLine, JournalLine.entry_id == JournalEntry.id).join(Account, Account.id == JournalLine.account_id)
         .where(JournalEntry.company_id == company.id, Account.dre_group == DreGroup.RECEITA_BRUTA,
-               JournalEntry.origin != EntryOrigin.ENCERRAMENTO, JournalEntry.date >= first, JournalEntry.date < end)
+               not_closing(), JournalEntry.date >= first, JournalEntry.date < end)
         .group_by(month)).all()
     return {(m.date() if hasattr(m, "date") else m).replace(day=1): _r2(v or ZERO) for m, v in rows}
 

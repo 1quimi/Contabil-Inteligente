@@ -23,6 +23,7 @@ from app.models import (
 )
 from app.services import export, reports, statements
 from app.services.common import DomainError, audit, money
+from app.services.ledger import not_closing
 from app.services.permissions import has_permission
 
 router = APIRouter(tags=["relatórios"])
@@ -70,7 +71,7 @@ def _monthly_result(db, company_id: int, months: list[tuple[int, int]]) -> list[
         .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
         .join(Account, Account.id == JournalLine.account_id)
         .where(JournalLine.company_id == company_id, JournalEntry.date.between(first, last),
-               JournalEntry.origin != EntryOrigin.ENCERRAMENTO, Account.type.in_([AccountType.RECEITA, AccountType.DESPESA]))
+               not_closing(), Account.type.in_([AccountType.RECEITA, AccountType.DESPESA]))
         .group_by(ym, Account.type)
     ).all()
     data = {}
