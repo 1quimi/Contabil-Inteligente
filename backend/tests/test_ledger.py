@@ -168,3 +168,22 @@ def test_fiscal_year_closing_transfers_result(admin, company):
     # A DRE ignora os lançamentos de encerramento
     dre = admin.get(f"/api/companies/{company}/reports/income-statement?start=2026-01-01&end=2026-12-31").json()
     assert Decimal(dre["resultado_liquido"]) == Decimal("750.00")
+
+
+def test_reverse_selected_entries_in_batch(admin, company):
+    """Excluir lançamentos selecionados no Livro Diário: cada um é estornado com o motivo; estornos não podem ser selecionados."""
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    ids = [post_entry(admin, company, f"2026-02-{d:02d}", f"Venda {d}", [
+        {"account_id": k["caixa"]["id"], "debit": "100"}, {"account_id": k["receita_vendas"]["id"], "credit": "100"}])["id"]
+        for d in (1, 2, 3)]
+    r = admin.post(f"{c}/entries/reverse-batch", json={"ids": ids[:2], "reason": "Lançamentos em duplicidade"})
+    assert r.status_code == 200 and r.json() == {"estornados": 2, "nao_estornados": 0, "mensagens": []}
+    book = {e["id"]: e for e in admin.get(f"{c}/reports/journal", params={"start": "2026-02-01", "end": "2026-02-28"}).json()}
+    assert book[ids[0]]["status"] == "ESTORNADO" and book[ids[2]]["status"] == "CONTABILIZADO"
+    estornos = [e for e in book.values() if e["estorno_de"]]
+    assert sorted(e["estorno_de"] for e in estornos) == ids[:2]
+    # já estornado e estorno: ficam como estão, com o motivo
+    r = admin.post(f"{c}/entries/reverse-batch", json={"ids": [ids[0], estornos[0]["id"], ids[2]], "reason": "Teste em lote"}).json()
+    assert r["estornados"] == 1 and r["nao_estornados"] == 2 and "já foi estornado" in r["mensagens"][0]
+    assert admin.post(f"{c}/entries/reverse-batch", json={"ids": [ids[2]], "reason": "x"}).status_code == 422

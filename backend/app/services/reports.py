@@ -259,7 +259,7 @@ def journal_book(db: Session, company_id: int, start: date, end: date) -> list[d
         "origem_descricao": ORIGIN_LABELS.get(e.origin.value, e.origin.value),
         "bancario": e.origin == EntryOrigin.BANCO or e.id in recs,
         "conciliado": any(m != ReconMethod.GERADO for m in recs.get(e.id, ())),
-        "status": e.status.value, "total": e.total, "documento": e.document,
+        "status": e.status.value, "total": e.total, "documento": e.document, "estorno_de": e.reversal_of_id,
         "partidas": [{"codigo": l.account.code, "conta": l.account.name, "debito": l.debit, "credito": l.credit,
                       "centro_custo_id": l.cost_center_id} for l in e.lines],
     } for e in entries]

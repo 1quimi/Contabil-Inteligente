@@ -279,6 +279,30 @@ def reverse(entry_id: int, body: ReverseIn, ctx: CompanyCtx = Depends(require("c
     return entry_out(rev)
 
 
+class ReverseBatchIn(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=2000)
+    reason: str = Field(min_length=5, max_length=500)
+
+
+@router.post("/entries/reverse-batch")
+def reverse_batch(body: ReverseBatchIn, ctx: CompanyCtx = Depends(require("contabil.estornar"))):
+    """Exclui (estorna) vários lançamentos de uma vez. Cada um é estornado com o motivo; os que não podem ser
+    estornados (estornos, já estornados, baixa ativa etc.) ficam como estão e o motivo volta na resposta."""
+    done, errors = 0, []
+    for eid in dict.fromkeys(body.ids):
+        sp = ctx.db.begin_nested()
+        try:
+            ledger.reverse_entry(ctx.db, ctx.company_id, eid, ctx.user, body.reason)
+            sp.commit()
+            done += 1
+        except DomainError as ex:
+            sp.rollback()
+            e = ctx.db.get(JournalEntry, eid)
+            errors.append(f"Lançamento nº {e.number if e and e.company_id == ctx.company_id else eid}: {ex.message}")
+    ctx.db.commit()
+    return {"estornados": done, "nao_estornados": len(errors), "mensagens": errors[:50]}
+
+
 # ------------------------------------------------------------------ períodos
 
 class ReopenIn(BaseModel):

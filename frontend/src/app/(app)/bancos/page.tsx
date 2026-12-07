@@ -1,4 +1,5 @@
 "use client";
+import { Trash2 } from "lucide-react";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
@@ -53,7 +54,8 @@ function Bancos({ cid }: { cid: number }) {
 
   return (
     <div className="space-y-4">
-      <PageHeader title="Contas bancárias e importação OFX" subtitle="Cada conta bancária tem uma conta contábil própria em Disponibilidades." />
+      <PageHeader title="Contas bancárias e importação OFX" subtitle="Cada conta bancária tem uma conta contábil própria em Disponibilidades."
+        actions={can("banco.classificar") && <Button variant="danger" onClick={() => setPurge(true)}><Trash2 size={16} /> Excluir todas as movimentações</Button>} />
       {msg && <Alert tone={msg.tone}>{msg.text}</Alert>}
 
       {can("banco.importar") && (
@@ -115,8 +117,7 @@ function Bancos({ cid }: { cid: number }) {
         setPurge(false); setMsg({ tone: "green", text }); imports.refresh(); window.scrollTo(0, 0);
       }} />}
 
-      <Card title="Histórico de arquivos importados" actions={can("banco.classificar") && !!imports.data?.length &&
-        <Button variant="danger" onClick={() => setPurge(true)}>Excluir movimentações do extrato</Button>}>
+      <Card title="Histórico de arquivos importados">
         {imports.loading ? <Loading /> : !imports.data?.length ? <Empty>Nenhum extrato importado.</Empty> : (
           <Table>
             <thead><tr><th className={th}>Importado em</th><th className={th}>Arquivo</th><th className={th}>Instituição</th><th className={th}>Período</th><th className={th + " text-right"}>Novas</th><th className={th + " text-right"}>Duplicadas</th><th className={th + " text-right"}>Saldo informado</th><th className={th}></th></tr></thead>
