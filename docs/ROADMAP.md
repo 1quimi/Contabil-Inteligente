@@ -18,6 +18,14 @@
 - Clientes e fornecedores; contas a pagar/receber com parcelamento, recorrência mensal e contabilização por competência
 - Baixas parciais ou totais com juros, multa e desconto (sugeridos pelas condições do título), pelo caixa, por conta bancária
   ou diretamente a partir da movimentação do extrato (conciliada automaticamente); estorno de baixas e cancelamento de títulos
+- Baixa automática pelo extrato: movimentação com o mesmo valor do saldo em aberto de um título (mesmo sentido, vencimento
+  a até 60 dias) é baixada e conciliada ao importar o OFX, ao lançar títulos/notas e pelo botão "Baixar pelo extrato"
+  (opcionalmente trocando por baixa o lançamento de movimentação já classificada, que é estornado); empate decidido pelo
+  nome/CNPJ na descrição e pelo vencimento mais próximo, senão fica para o usuário
+- Abas Em aberto / Vencidos / Pagos-Recebidos / Cancelados com contagem; data da baixa e se veio do extrato
+- "Excluir movimentações do extrato" (por conta ou todas): estorna os lançamentos gerados pela classificação, mantém (ou
+  estorna, se pedido) as baixas feitas pelo extrato, desfaz conciliações e apaga as movimentações e importações OFX, com
+  motivo, confirmação digitada e auditoria
 - Transferências entre contas próprias; fluxo de caixa realizado e projetado; inadimplência por faixa de atraso
 - DFC (método direto, atividade configurável por conta), DMPL, DLPA e notas explicativas redigidas pelo contador
 - Exportação PDF, Excel e CSV de todos os relatórios

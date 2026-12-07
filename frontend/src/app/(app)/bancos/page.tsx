@@ -3,7 +3,7 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { useApp, useData } from "@/components/app-context";
 import { CompanyPage } from "@/components/shell";
-import { Alert, Button, Card, Empty, Field, Input, Loading, Money, PageHeader, Select, Table, td, th } from "@/components/ui";
+import { Alert, Button, Card, Empty, Field, Input, Loading, Modal, Money, PageHeader, Select, Table, td, th } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { date, dateTime } from "@/lib/format";
 
@@ -21,6 +21,7 @@ function Bancos({ cid }: { cid: number }) {
   const [chosen, setChosen] = useState("");
   const [busy, setBusy] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const [purge, setPurge] = useState(false);
 
   async function createAccount(body = form) {
     setMsg(null);
@@ -41,7 +42,7 @@ function Bancos({ cid }: { cid: number }) {
     try {
       const r = await api(`/companies/${cid}/ofx-imports`, { form: fd });
       setPending(null);
-      const t = r.extratos.map((x: any) => `${x.importadas} nova(s), ${x.duplicadas} duplicada(s) ignorada(s), ${x.contabilizadas_automaticamente} contabilizada(s) automaticamente`).join("; ");
+      const t = r.extratos.map((x: any) => `${x.importadas} nova(s), ${x.duplicadas} duplicada(s) ignorada(s), ${x.titulos_baixados} título(s) baixado(s) pelo valor, ${x.contabilizadas_automaticamente} contabilizada(s) automaticamente`).join("; ");
       setMsg({ tone: "green", text: <>Extrato importado ({r.instituicao || "instituição não informada"}): {t}. <Link className="underline" href="/bancos/movimentacoes">Revisar classificação</Link></> });
       imports.refresh();
     } catch (e: any) {
@@ -110,7 +111,12 @@ function Bancos({ cid }: { cid: number }) {
         )}
       </Card>
 
-      <Card title="Histórico de arquivos importados">
+      {purge && <Excluir cid={cid} accounts={accounts.data || []} onClose={() => setPurge(false)} onDone={(text) => {
+        setPurge(false); setMsg({ tone: "green", text }); imports.refresh(); window.scrollTo(0, 0);
+      }} />}
+
+      <Card title="Histórico de arquivos importados" actions={can("banco.classificar") && !!imports.data?.length &&
+        <Button variant="danger" onClick={() => setPurge(true)}>Excluir movimentações do extrato</Button>}>
         {imports.loading ? <Loading /> : !imports.data?.length ? <Empty>Nenhum extrato importado.</Empty> : (
           <Table>
             <thead><tr><th className={th}>Importado em</th><th className={th}>Arquivo</th><th className={th}>Instituição</th><th className={th}>Período</th><th className={th + " text-right"}>Novas</th><th className={th + " text-right"}>Duplicadas</th><th className={th + " text-right"}>Saldo informado</th><th className={th}></th></tr></thead>
@@ -123,5 +129,60 @@ function Bancos({ cid }: { cid: number }) {
         )}
       </Card>
     </div>
+  );
+}
+
+function Excluir({ cid, accounts, onClose, onDone }: { cid: number; accounts: any[]; onClose: () => void; onDone: (text: string) => void }) {
+  const [conta, setConta] = useState("");
+  const [motivo, setMotivo] = useState("");
+  const [conf, setConf] = useState("");
+  const [baixas, setBaixas] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const prev = useData<any>(() => api(`/companies/${cid}/bank-transactions/purge-preview${conta ? `?bank_account_id=${conta}` : ""}`), [cid, conta]);
+  const p = prev.data;
+
+  async function send() {
+    setBusy(true); setErr(null);
+    try {
+      const r = await api(`/companies/${cid}/bank-transactions/purge`, {
+        body: { bank_account_id: conta ? Number(conta) : null, motivo, confirmacao: conf, estornar_baixas: baixas } });
+      onDone(`${r.movimentacoes} movimentação(ões) e ${r.importacoes} importação(ões) excluídas. ${r.lancamentos_estornados} lançamento(s) estornado(s)`
+        + `${r.baixas_mantidas ? `, ${r.baixas_mantidas} baixa(s) mantida(s)` : ""}${r.conciliacoes_desfeitas ? `, ${r.conciliacoes_desfeitas} conciliação(ões) desfeita(s)` : ""}.`
+        + " Agora você pode importar os extratos de novo.");
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+
+  return (
+    <Modal open onClose={onClose} title="Excluir movimentações do extrato">
+      <div className="space-y-3 p-4 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <Field label="Conta bancária"><Select value={conta} onChange={(e) => setConta(e.target.value)}>
+          <option value="">Todas as contas</option>
+          {accounts.map((a) => <option key={a.id} value={a.id}>{a.nome_banco} {a.agencia}/{a.conta}</option>)}
+        </Select></Field>
+        {prev.loading && !p ? <Loading /> : p && (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900">
+            <p className="font-medium">Serão excluídas {p.movimentacoes} movimentação(ões) e {p.importacoes} importação(ões) de arquivo OFX.</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              <li>{p.lancamentos_do_extrato} lançamento(s) gerado(s) pela classificação do extrato serão <b>estornados</b> (ficam no histórico com o motivo).</li>
+              <li>{p.baixas_e_pagamentos} baixa(s) de título ou pagamento(s) da folha feitos pelo extrato {baixas ? <b>também serão estornados</b> : "continuam valendo"}.</li>
+              {p.conciliadas > 0 && <li>{p.conciliadas} conciliação(ões) com lançamentos já existentes serão desfeitas (os lançamentos ficam).</li>}
+              {p.possiveis_duplicadas > 0 && <li>{p.possiveis_duplicadas} movimentação(ões) estavam marcadas como possível duplicidade.</li>}
+              <li>As regras de classificação e o aprendizado continuam.</li>
+            </ul>
+          </div>
+        )}
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={baixas} onChange={(e) => setBaixas(e.target.checked)} />
+          <span>Estornar também as baixas de títulos e os pagamentos da folha feitos a partir do extrato (os títulos voltam a ficar em aberto).</span></label>
+        <Field label="Motivo"><Input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ex.: lançamentos em duplicidade" /></Field>
+        <Field label={`Para confirmar, digite ${p?.confirmacao || "EXCLUIR"}`}><Input value={conf} onChange={(e) => setConf(e.target.value)} /></Field>
+        <div className="flex justify-end gap-2">
+          <Button variant="secondary" onClick={onClose}>Cancelar</Button>
+          <Button variant="danger" loading={busy} disabled={!p?.movimentacoes || motivo.trim().length < 5 || conf.trim().toUpperCase() !== "EXCLUIR"}
+            onClick={send}>Excluir movimentações</Button>
+        </div>
+      </div>
+    </Modal>
   );
 }

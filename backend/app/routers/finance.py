@@ -21,7 +21,7 @@ from app.models import (
     TitleKind,
     TitleStatus,
 )
-from app.services import finance
+from app.services import auto_settle, finance
 from app.services.common import DomainError, audit, money, only_digits, snapshot, valid_cnpj, valid_cpf
 
 router = APIRouter(prefix="/api/companies/{company_id}", tags=["financeiro"])
@@ -180,8 +180,26 @@ def list_titles(kind: TitleKind, status: str | None = None, party_id: int | None
     if q:
         stmt = stmt.where(or_(Title.description.ilike(f"%{q}%"), Title.document_number.ilike(f"%{q}%")))
     items = [title_out(ctx.db, t, today) for t in ctx.db.scalars(stmt.order_by(Title.due_date, Title.id).limit(1000))]
-    open_items = [i for i in items if i["status"] in ("ABERTO", "PARCIAL")]
+    last: dict[int, Settlement] = {}
+    if items:
+        for st in ctx.db.scalars(select(Settlement).where(Settlement.title_id.in_([i["id"] for i in items]),
+                                                          Settlement.status == SettlementStatus.ATIVA).order_by(Settlement.date, Settlement.id)):
+            last[st.title_id] = st
+    for i in items:
+        st = last.get(i["id"])
+        i["ultima_baixa"] = {"data": st.date, "pelo_extrato": st.bank_transaction_id is not None} if st else None
+    counts = dict(ctx.db.execute(select(Title.status, func.count()).where(
+        Title.company_id == ctx.company_id, Title.kind == kind).group_by(Title.status)).all())
+    overdue = ctx.db.scalar(select(func.count()).select_from(Title).where(
+        Title.company_id == ctx.company_id, Title.kind == kind, Title.status.in_([TitleStatus.ABERTO, TitleStatus.PARCIAL]),
+        Title.due_date < today))
+    # Totais de tudo o que está em aberto (não dependem da aba escolhida)
+    open_items = [title_out(ctx.db, t, today) for t in ctx.db.scalars(select(Title).where(
+        Title.company_id == ctx.company_id, Title.kind == kind, Title.status.in_([TitleStatus.ABERTO, TitleStatus.PARCIAL])))]
     return {
+        "contagem": {"EM_ABERTO": counts.get(TitleStatus.ABERTO, 0) + counts.get(TitleStatus.PARCIAL, 0), "VENCIDO": overdue or 0,
+                     "QUITADO": counts.get(TitleStatus.QUITADO, 0), "CANCELADO": counts.get(TitleStatus.CANCELADO, 0),
+                     "TODOS": sum(counts.values())},
         "itens": items,
         "totais": {
             "em_aberto": money(sum((i["em_aberto"] for i in open_items), ZERO)),
@@ -205,8 +223,22 @@ def create_titles(body: TitleIn, ctx: CompanyCtx = Depends(require("financeiro.l
         account_id=body.account_id, cost_center_id=body.cost_center_id, document_number=body.document_number,
         installments=body.installments, recurrence=body.recurrence, late_fee_pct=body.late_fee_pct,
         monthly_interest_pct=body.monthly_interest_pct, accrue=body.accrue))
+    auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # movimentação do extrato já importada com o mesmo valor: baixa
     ctx.db.commit()
     return [title_out(ctx.db, t) for t in titles]
+
+
+class AutoSettleIn(BaseModel):
+    bank_account_id: int | None = None
+    incluir_classificadas: bool = False
+
+
+@router.post("/titles/auto-settle")
+def auto_settle_titles(body: AutoSettleIn, ctx: CompanyCtx = Depends(require("financeiro.lancar"))):
+    """Baixa os títulos em aberto que têm movimentação no extrato com o mesmo valor (e concilia)."""
+    res = auto_settle.run(ctx.db, ctx.company_id, ctx.user, body.bank_account_id, body.incluir_classificadas)
+    ctx.db.commit()
+    return res
 
 
 def _title(ctx: CompanyCtx, title_id: int) -> Title:

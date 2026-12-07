@@ -8,6 +8,7 @@ from sqlalchemy import func, select
 
 from app.deps import CompanyCtx, require
 from app.models import Account, Certificate, NfseDocument, NfseEmission
+from app.services import auto_settle
 from app.services import certificates as certs
 from app.services import fator_r as fr
 from app.services import nfse_contabil as contab
@@ -83,6 +84,7 @@ def nfse_set_config(body: NfseConfigIn, ctx: CompanyCtx = Depends(require("fisca
 @router.post(P + "/nfse/sync")
 def nfse_sync(ctx: CompanyCtx = Depends(require("fiscal.editar"))):
     res = svc.synchronize(ctx.db, ctx.company, ctx.user)
+    auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # títulos novos x extrato já importado
     ctx.db.commit()
     return res
 
@@ -97,6 +99,7 @@ async def nfse_files(files: list[UploadFile] = File(...), ctx: CompanyCtx = Depe
             raise DomainError("Arquivos grandes demais: envie no máximo 50 MB por vez.")
         data.append((f.filename or "nota.xml", b))
     res = svc.read_files(ctx.db, ctx.company, ctx.user, data)
+    auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # títulos novos x extrato já importado
     ctx.db.commit()
     return res
 
@@ -177,6 +180,7 @@ class PostIn(BaseModel):
 @router.post(P + "/nfse/accounting/post")
 def nfse_post_pending(body: PostIn, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
     res = contab.post_pending(ctx.db, ctx.company, ctx.user, body.start, body.end, body.ids)
+    auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # títulos novos x extrato já importado
     ctx.db.commit()
     return res
 
@@ -201,6 +205,7 @@ def nfse_reimport(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.editar"
     if d is None or d.company_id != ctx.company_id:
         raise DomainError("Nota não encontrada.", status_code=404)
     contab.reimport(ctx.db, ctx.company, ctx.user, d)
+    auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # títulos novos x extrato já importado
     ctx.db.commit()
     return doc_out(d)
 

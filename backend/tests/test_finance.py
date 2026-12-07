@@ -106,15 +106,18 @@ def test_receivable_with_recurrence_and_reversal_from_entries(admin, company):
 def test_settle_from_bank_transaction_reconciles(admin, company):
     k = accounts_by_key(admin, company)
     admin.post(f"/api/companies/{company}/bank-accounts", json={"bank_code": "341", "agency": "1234", "account_number": "567890"})
+    # Dois títulos do mesmo cliente, valor e vencimento: a baixa automática não escolhe, fica para o usuário
+    c = _party(admin, company, "CLIENTE", "Cliente Beta")
+    t = _title(admin, company, kind="RECEBER", party_id=c["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+               due_date="2026-01-05", description="Serviços de dezembro")[0]
+    t2 = _title(admin, company, kind="RECEBER", party_id=c["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+                due_date="2026-01-05")[0]
     admin.post(f"/api/companies/{company}/ofx-imports", files={"file": ("x.ofx", ofx("itau_sgml.ofx"))})
     txs = {t["descricao"]: t for t in admin.get(f"/api/companies/{company}/bank-transactions").json()["itens"]}
     tx = txs["PIX RECEBIDO CLIENTE ALFA SERVICOS"]
     assert tx["status"] == "PENDENTE"
-    c = _party(admin, company, "CLIENTE", "Cliente Alfa")
-    t = _title(admin, company, kind="RECEBER", party_id=c["id"], account_id=k["receita_servicos"]["id"], amount="5000",
-               due_date="2026-01-05", description="Serviços de dezembro")[0]
     cands = admin.get(f"/api/companies/{company}/bank-transactions/{tx['id']}/title-candidates").json()
-    assert [x["id"] for x in cands] == [t["id"]]
+    assert [x["id"] for x in cands] == [t["id"], t2["id"]]
     # Valor divergente é recusado
     r = admin.post(f"/api/companies/{company}/titles/{t['id']}/settlements",
                    json={"principal": "4000", "bank_transaction_id": tx["id"]})
@@ -126,8 +129,6 @@ def test_settle_from_bank_transaction_reconciles(admin, company):
     assert txs["PIX RECEBIDO CLIENTE ALFA SERVICOS"]["status"] in ("CONTABILIZADO", "CONCILIADO")
     assert admin.get(f"/api/companies/{company}/titles/{t['id']}").json()["status"] == "QUITADO"
     # A mesma movimentação não pode baixar outro título
-    t2 = _title(admin, company, kind="RECEBER", party_id=c["id"], account_id=k["receita_servicos"]["id"], amount="5000",
-                due_date="2026-01-05")[0]
     r = admin.post(f"/api/companies/{company}/titles/{t2['id']}/settlements", json={"principal": "5000", "bank_transaction_id": tx["id"]})
     assert r.status_code == 409
 

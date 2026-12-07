@@ -75,7 +75,8 @@ async def upload_ofx(file: UploadFile = File(...), bank_account_id: int | None =
     res = banking.import_ofx(ctx.db, ctx.company_id, ctx.user, file.filename or "extrato.ofx", raw, bank_account_id)
     ctx.db.commit()
     return {"instituicao": res["bank_name"],
-            "extratos": [{**import_out(r["import"]), "contabilizadas_automaticamente": r["auto_posted"]} for r in res["results"]]}
+            "extratos": [{**import_out(r["import"]), "contabilizadas_automaticamente": r["auto_posted"],
+                          "titulos_baixados": r["settled"]} for r in res["results"]]}
 
 
 @router.get("/ofx-imports")
@@ -198,6 +199,28 @@ def undo(tx_id: int, body: UndoIn, ctx: CompanyCtx = Depends(require("banco.clas
     rev = banking.undo_transaction(ctx.db, ctx.company_id, ctx.user, _tx(ctx, tx_id), body.reason)
     ctx.db.commit()
     return {"estorno_numero": rev.number}
+
+
+@router.get("/bank-transactions/purge-preview")
+def purge_preview(bank_account_id: int | None = None, ctx: CompanyCtx = Depends(require("banco.classificar"))):
+    """O que a exclusão das movimentações do extrato vai fazer (nada é alterado)."""
+    return banking.purge_preview(ctx.db, ctx.company_id, bank_account_id)
+
+
+class PurgeIn(BaseModel):
+    bank_account_id: int | None = None
+    motivo: str = Field(min_length=5, max_length=300)
+    confirmacao: str
+    estornar_baixas: bool = False
+
+
+@router.post("/bank-transactions/purge")
+def purge(body: PurgeIn, ctx: CompanyCtx = Depends(require("banco.classificar"))):
+    """Exclui as movimentações dos extratos importados, estornando os lançamentos gerados por elas."""
+    res = banking.purge_statements(ctx.db, ctx.company_id, ctx.user, body.bank_account_id, body.motivo, body.confirmacao,
+                                   body.estornar_baixas)
+    ctx.db.commit()
+    return res
 
 
 class BatchApproveIn(BaseModel):
