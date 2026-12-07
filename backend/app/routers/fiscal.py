@@ -175,11 +175,12 @@ class PostIn(BaseModel):
     start: dt.date | None = None
     end: dt.date | None = None
     ids: list[int] | None = None
+    relancar_estornadas: bool = False
 
 
 @router.post(P + "/nfse/accounting/post")
 def nfse_post_pending(body: PostIn, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
-    res = contab.post_pending(ctx.db, ctx.company, ctx.user, body.start, body.end, body.ids)
+    res = contab.post_pending(ctx.db, ctx.company, ctx.user, body.start, body.end, body.ids, body.relancar_estornadas)
     auto_settle.run(ctx.db, ctx.company_id, ctx.user)  # títulos novos x extrato já importado
     ctx.db.commit()
     return res

@@ -56,8 +56,9 @@ def journal_pending_bank(start: date, end: date, ctx: CompanyCtx = Depends(requi
 
 
 @router.get(P + "/ledger/{account_id}")
-def ledger_(account_id: int, start: date, end: date, ctx: CompanyCtx = Depends(require("relatorios.ver"))):
-    return reports.general_ledger(ctx.db, ctx.company_id, account_id, start, end)
+def ledger_(account_id: int, start: date, end: date, ocultar_estornados: bool = False,
+            ctx: CompanyCtx = Depends(require("relatorios.ver"))):
+    return reports.general_ledger(ctx.db, ctx.company_id, account_id, start, end, ocultar_estornados)
 
 
 def _monthly_result(db, company_id: int, months: list[tuple[int, int]]) -> list[dict]:

@@ -302,10 +302,13 @@ def reimport(db: Session, company: Company, user: User, d: NfseDocument) -> str:
 
 
 def post_pending(db: Session, company: Company, user: User, start: date | None, end: date | None,
-                 ids: list[int] | None = None) -> dict:
-    """Reimporta (relê o XML guardado) e lança as notas pendentes ou não lançadas do período."""
-    stmt = select(NfseDocument).where(NfseDocument.company_id == company.id,
-                                      NfseDocument.contab_status.in_(("PENDENTE", "ERRO")))
+                 ids: list[int] | None = None, include_reversed: bool = False) -> dict:
+    """Reimporta (relê o XML guardado) e lança as notas pendentes ou não lançadas do período. Com include_reversed,
+    também as notas válidas cujo lançamento foi estornado (por exemplo, depois de "Excluir todos os lançamentos")."""
+    cond = NfseDocument.contab_status.in_(("PENDENTE", "ERRO"))
+    if include_reversed:
+        cond = cond | ((NfseDocument.contab_status == "ESTORNADA") & (NfseDocument.situacao == "NORMAL"))
+    stmt = select(NfseDocument).where(NfseDocument.company_id == company.id, cond)
     if start:
         stmt = stmt.where(NfseDocument.competencia >= start)
     if end:

@@ -275,7 +275,10 @@ def journal_pending_bank(db: Session, company_id: int, start: date, end: date) -
     return {"pendentes": count, "valor": money(Decimal(total))}
 
 
-def general_ledger(db: Session, company_id: int, account_id: int, start: date, end: date) -> dict:
+def general_ledger(db: Session, company_id: int, account_id: int, start: date, end: date,
+                   hide_reversed: bool = False) -> dict:
+    """Razão da conta (e subcontas). hide_reversed omite os lançamentos estornados dentro do período junto com os seus
+    estornos: o par soma zero, então o saldo de cada linha restante e o saldo final não mudam."""
     acc = db.get(Account, account_id)
     if acc is None or acc.company_id != company_id:
         raise DomainError("Conta não encontrada.", status_code=404)
@@ -297,14 +300,25 @@ def general_ledger(db: Session, company_id: int, account_id: int, start: date, e
         .where(JournalLine.account_id.in_(ids), JournalEntry.date.between(start, end))
         .order_by(JournalEntry.date, JournalEntry.number, JournalLine.id)
     ).all()
+    hidden: set[int] = set()
+    if hide_reversed:
+        from app.services.statements import netted_reversals
+        hidden = netted_reversals(db, company_id, start, end)
     bal = previous
     out = []
+    omitted = 0
     for l, e, a in rows:
+        if e.id in hidden:
+            omitted += 1
+            continue
         bal += l.debit - l.credit
-        out.append({"data": e.date, "lancamento": e.number, "entry_id": e.id, "historico": l.history or e.history,
-                    "conta": a.code, "debito": l.debit, "credito": l.credit, "saldo": _dc(bal), "status": e.status.value})
+        reversal = e.origin == EntryOrigin.ESTORNO
+        out.append({"data": e.date, "lancamento": e.number, "entry_id": e.id,
+                    "historico": e.history if reversal else (l.history or e.history),
+                    "conta": a.code, "debito": l.debit, "credito": l.credit, "saldo": _dc(bal), "status": e.status.value,
+                    "estorno": reversal})
     return {"conta": {"id": acc.id, "codigo": acc.code, "nome": acc.name}, "inicio": start, "fim": end,
-            "saldo_anterior": _dc(previous), "movimentos": out, "saldo_final": _dc(bal)}
+            "saldo_anterior": _dc(previous), "movimentos": out, "saldo_final": _dc(bal), "omitidos": omitted}
 
 
 def month_range(year: int, month: int) -> tuple[date, date]:

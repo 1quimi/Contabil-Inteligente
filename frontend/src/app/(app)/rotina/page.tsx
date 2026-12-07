@@ -26,6 +26,7 @@ function Rotina({ cid }: { cid: number }) {
   const [xmls, setXmls] = useState<File[]>([]);
   const [ofx, setOfx] = useState<File[]>([]);
   const [classificadas, setClassificadas] = useState(false);
+  const [relancar, setRelancar] = useState(true);
   const [steps, setSteps] = useState<Step[] | null>(null);
   const [running, setRunning] = useState(false);
   const fiscal = can("fiscal.editar"), banco = can("banco.importar"), fin = can("financeiro.lancar");
@@ -67,7 +68,7 @@ function Rotina({ cid }: { cid: number }) {
       else {
         upd("lancar", "run");
         try {
-          const r = await api(`/companies/${cid}/nfse/accounting/post`, { body: {} });
+          const r = await api(`/companies/${cid}/nfse/accounting/post`, { body: { relancar_estornadas: relancar } });
           upd("lancar", r.erros ? "error" : "ok", `${r.lancadas} nota(s) lançada(s)${r.erros ? `, ${r.erros} não lançada(s)` : ""}.`);
           (r.mensagens || []).slice(0, 5).forEach((m: string) => upd("lancar", r.erros ? "error" : "ok", m));
         } catch (e: any) { upd("lancar", "error", e.message); }
@@ -119,6 +120,9 @@ function Rotina({ cid }: { cid: number }) {
             Buscar notas novas no Ambiente Nacional (com o certificado da empresa; precisa de internet)</label>
           <div>Arquivos XML de notas (opcional): <input type="file" multiple accept=".xml,.zip" disabled={!fiscal} className="text-sm"
             onChange={(e) => setXmls(Array.from(e.target.files || []))} /></div>
+          <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={relancar} disabled={!fiscal} onChange={(e) => setRelancar(e.target.checked)} />
+            <span>Lançar de novo as notas cujo lançamento foi excluído (estornado), por exemplo depois de "Excluir todos os lançamentos". Notas canceladas e as
+              marcadas "Não lançar" ficam de fora.</span></label>
           <p className="text-xs text-slate-500">Depois de importar, as notas pendentes de todos os períodos são lançadas (lançamento e título no financeiro). Nota que
             você não quer lançar: marque "Não lançar" em <Link className="underline" href="/fiscal/nfse">NFS-e</Link> antes de rodar.</p>
         </div>

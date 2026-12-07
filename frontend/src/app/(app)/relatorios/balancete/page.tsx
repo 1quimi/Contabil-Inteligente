@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useState } from "react";
 import { useApp, useData } from "@/components/app-context";
 import { PeriodFilter, ExportButtons, PrintButton, ReportTitle, yearStart, Signatures } from "@/components/report-bits";
@@ -33,7 +34,9 @@ function Balancete({ cid }: { cid: number }) {
             <thead><tr><th className={th}>Código</th><th className={th}>Conta</th><th className={th + " text-right"}>Saldo anterior</th><th className={th + " text-right"}>Débitos</th><th className={th + " text-right"}>Créditos</th><th className={th + " text-right"}>Saldo atual</th></tr></thead>
             <tbody>{data.linhas.map((l: any) => (
               <tr key={l.account_id} className={cx(!l.analitica && "font-semibold")}>
-                <td className={td + " num"}>{l.codigo}</td><td className={td} style={{ paddingLeft: 12 + (l.nivel - 1) * 12 }}>{l.nome}</td>
+                <td className={td + " num"}>{l.codigo}</td><td className={td} style={{ paddingLeft: 12 + (l.nivel - 1) * 12 }}>
+                  <Link className="hover:text-navy-700 hover:underline print:no-underline" title="Abrir o razão desta conta"
+                    href={`/relatorios/razao?conta=${l.account_id}&start=${data.inicio}&end=${data.fim}`}>{l.nome}</Link></td>
                 <td className={td + " num text-right"}>{dc(l.saldo_anterior)}</td><td className={td + " num text-right"}>{amount(l.debitos)}</td>
                 <td className={td + " num text-right"}>{amount(l.creditos)}</td><td className={td + " num text-right"}>{dc(l.saldo_atual)}</td>
               </tr>))}</tbody>

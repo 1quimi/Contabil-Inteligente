@@ -206,3 +206,35 @@ def test_reimport_old_notes(admin, company, db):
     assert res["lancadas"] == 1
     d = docs(admin, company)
     assert d["22"]["contabil"]["situacao"] == "LANCADA" and d["22"]["tomador"]["nome"] == "Tomador 1122"
+
+
+def test_rebuild_after_deleting_all_entries(admin, company):
+    """Cenário do usuário: notas lançadas e baixadas pelo extrato, depois "Excluir todos os lançamentos". A rotina relança
+    as notas, o extrato baixa os títulos de novo e Clientes fica só com o que está em aberto; o razão pode ocultar os pares."""
+    from tests.conftest import ofx
+    c = f"/api/companies/{company}"
+    admin.post(f"{c}/bank-accounts", json={"bank_code": "341", "agency": "1234", "account_number": "567890"})
+    simples = dict(toma=TOMADOR, tp_ret_iss="1", irrf=None, pis=None, cofins=None, csll=None, op_simp="3", comp="2025-12")
+    send(admin, company, nota(40, serv="5000.00", iss="100.00", **simples), nota(41, serv="1000.00", iss="20.00", **simples))
+    admin.post(f"{c}/ofx-imports", files={"file": ("x.ofx", ofx("itau_sgml.ofx"))})
+    clientes = next(a for a in admin.get(f"{c}/accounts").json() if a["codigo"] == "1.1.2.01")
+    q = {"start": "2025-12-01", "end": "2026-01-31"}
+    razao = admin.get(f"{c}/reports/ledger/{clientes['id']}", params=q).json()
+    assert razao["saldo_final"] == {"valor": "1000.00", "dc": "D"}  # a nota 40 foi recebida pelo extrato, a 41 não
+
+    r = admin.post(f"{c}/entries/reverse-all", json={"reason": "Refazer tudo", "confirmacao": "EXCLUIR"}).json()
+    assert r["nao_estornados"] == 0
+    assert admin.get(f"{c}/reports/ledger/{clientes['id']}", params=q).json()["saldo_final"]["valor"] == "0.00"
+    notas = admin.get(f"{c}/nfse/documents", params={"start": "2025-12-01", "end": "2025-12-31"}).json()["notas"]
+    assert {d["contabil"]["situacao"] for d in notas} == {"ESTORNADA"}
+
+    # sem a opção, a rotina não relança; com ela, relança e o extrato baixa de novo
+    assert admin.post(f"{c}/nfse/accounting/post", json={}).json()["lancadas"] == 0
+    assert admin.post(f"{c}/nfse/accounting/post", json={"relancar_estornadas": True}).json()["lancadas"] == 2
+    razao = admin.get(f"{c}/reports/ledger/{clientes['id']}", params=q).json()
+    assert razao["saldo_final"] == {"valor": "1000.00", "dc": "D"}
+    limpo = admin.get(f"{c}/reports/ledger/{clientes['id']}", params={**q, "ocultar_estornados": True}).json()
+    assert limpo["saldo_final"] == razao["saldo_final"] and limpo["omitidos"] > 0
+    assert len(limpo["movimentos"]) == 3  # nota 40, recebimento da nota 40 e nota 41
+    assert not any(m["estorno"] for m in limpo["movimentos"])
+    assert all(m["historico"].startswith("Estorno do lançamento") for m in razao["movimentos"] if m["estorno"])
