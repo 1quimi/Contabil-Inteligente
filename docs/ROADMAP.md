@@ -29,6 +29,8 @@
 - "Rotina do mês": em sequência, busca/importa as NFS-e, lança as pendentes, importa os OFX escolhidos e dá as baixas pelo extrato
 - Livro Diário: selecionar lançamentos (um a um ou todos) e excluí-los por estorno em lote, com motivo; opção de ocultar os
   estornados e seus estornos
+- Lançamentos: "Excluir todos os lançamentos" do filtro (período, origem, histórico) por estorno em lote, com motivo,
+  confirmação digitada e auditoria (baixas antes dos títulos; encerramento fica de fora); lista mostra só os ativos por padrão
 - Transferências entre contas próprias; fluxo de caixa realizado e projetado; inadimplência por faixa de atraso
 - DFC (método direto, atividade configurável por conta), DMPL, DLPA e notas explicativas redigidas pelo contador
 - Exportação PDF, Excel e CSV de todos os relatórios

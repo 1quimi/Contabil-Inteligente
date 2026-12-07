@@ -187,3 +187,27 @@ def test_reverse_selected_entries_in_batch(admin, company):
     r = admin.post(f"{c}/entries/reverse-batch", json={"ids": [ids[0], estornos[0]["id"], ids[2]], "reason": "Teste em lote"}).json()
     assert r["estornados"] == 1 and r["nao_estornados"] == 2 and "já foi estornado" in r["mensagens"][0]
     assert admin.post(f"{c}/entries/reverse-batch", json={"ids": [ids[2]], "reason": "x"}).status_code == 422
+
+
+def test_reverse_all_entries_updates_trial_balance(admin, company):
+    """Excluir todos os lançamentos do filtro: estorna tudo (baixas antes dos títulos) e o balancete volta a zero."""
+    from tests.test_finance import _party, _title
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    post_entry(admin, company, "2026-03-02", "Venda", [
+        {"account_id": k["caixa"]["id"], "debit": "300"}, {"account_id": k["receita_vendas"]["id"], "credit": "300"}])
+    f = _party(admin, company)
+    t = _title(admin, company, amount="1000.00", due_date="2026-03-10", issue_date="2026-03-01",
+               account_id=k["despesa_servicos_terceiros"]["id"], party_id=f["id"])[0]
+    assert admin.post(f"{c}/titles/{t['id']}/settlements", json={"date": "2026-03-10", "principal": "1000"}).status_code == 201
+    prev = admin.get(f"{c}/entries/reverse-all/preview", params={"start": "2026-03-01", "end": "2026-03-31"}).json()
+    assert prev["lancamentos"] == 3 and prev["em_periodo_encerrado"] == 0
+    body = {"start": "2026-03-01", "end": "2026-03-31", "reason": "Refazer a contabilidade de março", "confirmacao": "excluir?"}
+    assert admin.post(f"{c}/entries/reverse-all", json=body).status_code == 422
+    r = admin.post(f"{c}/entries/reverse-all", json={**body, "confirmacao": "EXCLUIR"})
+    assert r.status_code == 200 and r.json()["estornados"] == 3 and r.json()["nao_estornados"] == 0, r.text
+    assert admin.get(f"{c}/entries", params={"status": "ATIVOS", "start": "2026-03-01", "end": "2026-03-31"}).json()["total"] == 0
+    bal = admin.get(f"{c}/reports/trial-balance", params={"start": "2026-03-01", "end": "2026-03-31"})
+    assert bal.status_code == 200, bal.text
+    assert all(Decimal(str(x["saldo_atual"]["valor"])) == 0 for x in bal.json()["linhas"]), bal.json()["linhas"]
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "CANCELADO"

@@ -17,7 +17,9 @@ export default function Page() {
 
 function Lancamentos({ cid }: { cid: number }) {
   const { can } = useApp();
-  const [filters, setFilters] = useState({ start: "", end: "", q: "", origin: "", status: "" });
+  const [filters, setFilters] = useState({ start: "", end: "", q: "", origin: "", status: "ATIVOS" });
+  const [delAll, setDelAll] = useState(false);
+  const [msg, setMsg] = useState<{ tone: "green" | "amber"; text: string; list?: string[] } | null>(null);
   const [page, setPage] = useState(0);
   const list = useData<any>(() => api(`/companies/${cid}/entries`, { query: { ...filters, limit: 50, offset: page * 50 } }), [cid, filters, page]);
   const accounts = useData<any[]>(() => api(`/companies/${cid}/accounts`), [cid]);
@@ -29,14 +31,23 @@ function Lancamentos({ cid }: { cid: number }) {
   return (
     <div>
       <PageHeader title="Lançamentos contábeis" subtitle="Lançamentos contabilizados não são excluídos nem alterados; correções são feitas por estorno."
-        actions={can("contabil.lancar") && <Button onClick={() => setCreating(true)}><Plus size={16} /> Novo lançamento</Button>} />
+        actions={<>
+          {can("contabil.estornar") && <Button variant="danger" onClick={() => setDelAll(true)}><Trash2 size={16} /> Excluir todos os lançamentos</Button>}
+          {can("contabil.lancar") && <Button onClick={() => setCreating(true)}><Plus size={16} /> Novo lançamento</Button>}</>} />
+      {msg && <div className="mb-3"><Alert tone={msg.tone}>{msg.text}
+        {msg.list?.length ? <ul className="mt-1 list-disc pl-5">{msg.list.map((m, i) => <li key={i}>{m}</li>)}</ul> : null}</Alert></div>}
+      {delAll && <ExcluirTodos cid={cid} filters={filters} onClose={() => setDelAll(false)} onDone={(r) => {
+        setDelAll(false); setPage(0); list.refresh();
+        setMsg({ tone: r.nao_estornados ? "amber" : "green", text: `${r.estornados} lançamento(s) excluído(s) por estorno. Os saldos do balancete e dos demais relatórios já estão atualizados.`
+          + (r.nao_estornados ? ` ${r.nao_estornados} não puderam ser excluídos:` : ""), list: r.mensagens });
+      }} />}
       <Card>
         <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
           <Input type="date" value={filters.start} onChange={set("start")} aria-label="De" />
           <Input type="date" value={filters.end} onChange={set("end")} aria-label="Até" />
           <Input placeholder="Pesquisar histórico" value={filters.q} onChange={set("q")} />
           <Select value={filters.origin} onChange={set("origin")}><option value="">Todas as origens</option>{Object.entries(ORIGINS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select>
-          <Select value={filters.status} onChange={set("status")}><option value="">Todos os status</option><option value="CONTABILIZADO">Contabilizado</option><option value="ESTORNADO">Estornado</option></Select>
+          <Select value={filters.status} onChange={set("status")}><option value="ATIVOS">Ativos (sem os excluídos/estornados)</option><option value="">Todos, inclusive estornos</option><option value="CONTABILIZADO">Contabilizado</option><option value="ESTORNADO">Estornado</option></Select>
         </div>
         {list.error && <Alert>{list.error}</Alert>}
         {list.loading && !list.data ? <Loading /> : !list.data?.itens.length ? <Empty>Nenhum lançamento encontrado.</Empty> : (
@@ -172,6 +183,51 @@ function Estorno({ cid, entry, onClose, onSaved }: any) {
         <Field label="Motivo do estorno"><Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
         <Field label="Data do estorno" hint="Em branco: mesma data do original se o período estiver aberto; senão, hoje."><Input type="date" value={d} onChange={(e) => setD(e.target.value)} /></Field>
         <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button variant="danger" onClick={save} loading={busy} disabled={reason.trim().length < 5}>Estornar</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+function ExcluirTodos({ cid, filters, onClose, onDone }: { cid: number; filters: any; onClose: () => void; onDone: (r: any) => void }) {
+  const q = { start: filters.start, end: filters.end, origin: filters.origin, q: filters.q };
+  const prev = useData<any>(() => api(`/companies/${cid}/entries/reverse-all/preview`, { query: q }), [cid, JSON.stringify(q)]);
+  const [motivo, setMotivo] = useState("");
+  const [conf, setConf] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const p = prev.data;
+  const filtro = [filters.start && `de ${date(filters.start)}`, filters.end && `até ${date(filters.end)}`, filters.origin && `origem ${ORIGINS[filters.origin]}`,
+    filters.q && `histórico com "${filters.q}"`].filter(Boolean).join(", ");
+  async function send() {
+    setBusy(true); setErr(null);
+    try {
+      onDone(await api(`/companies/${cid}/entries/reverse-all`, { body: { ...Object.fromEntries(Object.entries(q).filter(([, v]) => v)), reason: motivo, confirmacao: conf } }));
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title="Excluir todos os lançamentos">
+      <div className="space-y-3 p-4 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <p>Filtro: <b>{filtro || "todos os lançamentos da empresa"}</b>. Para excluir só uma parte, feche e ajuste as datas e a origem na lista.</p>
+        {prev.loading && !p ? <Loading /> : p && (
+          <div className="rounded-lg border border-red-200 bg-red-50 p-3 text-red-900">
+            <p className="font-medium">{p.lancamentos} lançamento(s) serão excluídos.</p>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              <li>Cada um recebe um estorno com o motivo (lançamento contabilizado não é apagado), e os saldos do balancete, do balanço, da DRE e dos livros
+                ficam zerados para eles na hora.</li>
+              <li>Baixas de títulos são estornadas e os títulos voltam a ficar em aberto; lançamentos de títulos cancelam o título; notas fiscais voltam a
+                ficar sem lançamento; movimentações do extrato voltam para classificar.</li>
+              <li>Lançamentos de encerramento do exercício não entram.</li>
+              {p.em_periodo_encerrado > 0 && <li><b>{p.em_periodo_encerrado}</b> estão em período encerrado: o estorno deles sai com a data de hoje, então o balancete
+                do período encerrado não muda. Para zerar aquele período, reabra-o antes em Períodos e encerramento.</li>}
+            </ul>
+          </div>
+        )}
+        <Field label="Motivo"><Input value={motivo} onChange={(e) => setMotivo(e.target.value)} placeholder="Ex.: refazer a contabilidade do período" /></Field>
+        <Field label="Para confirmar, digite EXCLUIR"><Input value={conf} onChange={(e) => setConf(e.target.value)} /></Field>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button>
+          <Button variant="danger" loading={busy} disabled={!p?.lancamentos || motivo.trim().length < 5 || conf.trim().toUpperCase() !== "EXCLUIR"}
+            onClick={send}>Excluir {p?.lancamentos ?? ""} lançamento(s)</Button></div>
       </div>
     </Modal>
   );

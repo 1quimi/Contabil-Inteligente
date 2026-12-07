@@ -11,6 +11,7 @@ from app.deps import CompanyCtx, client_ip, require
 from app.models import (
     Account,
     AccountingPeriod,
+    PeriodStatus,
     AccountType,
     CostCenter,
     CostCenterKind,
@@ -227,24 +228,35 @@ def entry_out(e: JournalEntry) -> dict:
     }
 
 
-@router.get("/entries")
-def list_entries(start: date | None = None, end: date | None = None, origin: EntryOrigin | None = None, status: EntryStatus | None = None,
-                 q: str | None = None, account_id: int | None = None, limit: int = 100, offset: int = 0,
-                 ctx: CompanyCtx = Depends(require("contabil.ver"))):
-    stmt = select(JournalEntry).options(selectinload(JournalEntry.lines).selectinload(JournalLine.account)) \
-        .where(JournalEntry.company_id == ctx.company_id)
+def _entries_filter(company_id: int, start: date | None, end: date | None, origin: EntryOrigin | None, status: str | None,
+                    q: str | None, account_id: int | None):
+    stmt = select(JournalEntry).where(JournalEntry.company_id == company_id)
     if start:
         stmt = stmt.where(JournalEntry.date >= start)
     if end:
         stmt = stmt.where(JournalEntry.date <= end)
     if origin:
         stmt = stmt.where(JournalEntry.origin == origin)
-    if status:
-        stmt = stmt.where(JournalEntry.status == status)
+    if status == "ATIVOS":  # sem os estornados e sem os próprios estornos
+        stmt = stmt.where(JournalEntry.status == EntryStatus.CONTABILIZADO, JournalEntry.origin != EntryOrigin.ESTORNO)
+    elif status:
+        try:
+            stmt = stmt.where(JournalEntry.status == EntryStatus(status))
+        except ValueError:
+            raise DomainError("Status inválido.")
     if q:
         stmt = stmt.where(JournalEntry.history.ilike(f"%{q}%"))
     if account_id:
         stmt = stmt.where(JournalEntry.id.in_(select(JournalLine.entry_id).where(JournalLine.account_id == account_id)))
+    return stmt
+
+
+@router.get("/entries")
+def list_entries(start: date | None = None, end: date | None = None, origin: EntryOrigin | None = None, status: str | None = None,
+                 q: str | None = None, account_id: int | None = None, limit: int = 100, offset: int = 0,
+                 ctx: CompanyCtx = Depends(require("contabil.ver"))):
+    stmt = _entries_filter(ctx.company_id, start, end, origin, status, q, account_id) \
+        .options(selectinload(JournalEntry.lines).selectinload(JournalLine.account))
     total = ctx.db.scalar(select(func.count()).select_from(stmt.subquery()))
     rows = ctx.db.scalars(stmt.order_by(JournalEntry.date.desc(), JournalEntry.number.desc()).limit(min(limit, 500)).offset(offset))
     return {"total": total, "itens": [entry_out(e) for e in rows]}
@@ -301,6 +313,67 @@ def reverse_batch(body: ReverseBatchIn, ctx: CompanyCtx = Depends(require("conta
             errors.append(f"Lançamento nº {e.number if e and e.company_id == ctx.company_id else eid}: {ex.message}")
     ctx.db.commit()
     return {"estornados": done, "nao_estornados": len(errors), "mensagens": errors[:50]}
+
+
+class ReverseAllIn(BaseModel):
+    start: date | None = None
+    end: date | None = None
+    origin: EntryOrigin | None = None
+    q: str | None = None
+    reason: str = Field(min_length=5, max_length=500)
+    confirmacao: str
+
+
+def _reversible(ctx: CompanyCtx, start, end, origin, q):
+    stmt = _entries_filter(ctx.company_id, start, end, origin, "ATIVOS", q, None) \
+        .where(JournalEntry.origin != EntryOrigin.ENCERRAMENTO)
+    return list(ctx.db.scalars(stmt.order_by(JournalEntry.date.desc(), JournalEntry.number.desc())))
+
+
+@router.get("/entries/reverse-all/preview")
+def reverse_all_preview(start: date | None = None, end: date | None = None, origin: EntryOrigin | None = None,
+                        q: str | None = None, ctx: CompanyCtx = Depends(require("contabil.estornar"))):
+    rows = _reversible(ctx, start, end, origin, q)
+    closed = {(p.year, p.month) for p in ctx.db.scalars(select(AccountingPeriod).where(
+        AccountingPeriod.company_id == ctx.company_id, AccountingPeriod.status != PeriodStatus.ABERTO))}
+    return {"lancamentos": len(rows), "em_periodo_encerrado": sum(1 for e in rows if (e.date.year, e.date.month) in closed),
+            "confirmacao": "EXCLUIR"}
+
+
+@router.post("/entries/reverse-all")
+def reverse_all(body: ReverseAllIn, ctx: CompanyCtx = Depends(require("contabil.estornar"))):
+    """Exclui (estorna) todos os lançamentos ativos do filtro, menos os de encerramento. Baixas são estornadas antes dos
+    títulos; o que não puder ser estornado fica como está e o motivo volta na resposta."""
+    if body.confirmacao.strip().upper() != "EXCLUIR":
+        raise DomainError("Para confirmar, digite EXCLUIR.")
+    pending = [e.id for e in _reversible(ctx, body.start, body.end, body.origin, body.q)]
+    if not pending:
+        raise DomainError("Não há lançamentos para excluir com esses filtros.", status_code=409)
+    done, errors = 0, {}
+    for _ in range(3):  # uma baixa ativa impede estornar o título; nas passadas seguintes ela já foi estornada
+        retry = []
+        for eid in pending:
+            e = ctx.db.get(JournalEntry, eid)
+            if e is None or e.status != EntryStatus.CONTABILIZADO:
+                continue
+            sp = ctx.db.begin_nested()
+            try:
+                ledger.reverse_entry(ctx.db, ctx.company_id, eid, ctx.user, body.reason)
+                sp.commit()
+                done += 1
+                errors.pop(eid, None)
+            except DomainError as ex:
+                sp.rollback()
+                errors[eid] = f"Lançamento nº {e.number}: {ex.message}"
+                retry.append(eid)
+        if not retry or len(retry) == len(pending):
+            break
+        pending = retry
+    audit(ctx.db, ctx.user, "lancamentos.excluir_todos", "company", ctx.company_id, company_id=ctx.company_id,
+          after={"estornados": done, "nao_estornados": len(errors), "inicio": str(body.start or ""), "fim": str(body.end or ""),
+                 "origem": body.origin.value if body.origin else "todas", "motivo": body.reason})
+    ctx.db.commit()
+    return {"estornados": done, "nao_estornados": len(errors), "mensagens": list(errors.values())[:50]}
 
 
 # ------------------------------------------------------------------ períodos
