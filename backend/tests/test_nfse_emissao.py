@@ -430,7 +430,14 @@ def test_danfse_pdf_download(admin, company, monkeypatch):
                         lambda self, url, ca, accept="application/pdf", timeout=120: certs.BinaryResult(
                             404, json.dumps({"Erros": [{"Codigo": "E404", "Descricao": "NFS-e não encontrada"}]}).encode(), "application/json"))
     r = admin.get(f"/api/companies/{company}/nfse/documents/{em['nfse_id']}/pdf")
-    assert r.status_code == 404 and "NFS-e não encontrada" in r.json()["detail"]
+    # o ADN não tem o PDF: o sistema gera o DANFSe a partir do XML autorizado
+    assert r.status_code == 200 and r.content[:5] == b"%PDF-" and r.headers["x-danfse-origem"] == "SISTEMA"
+
+    monkeypatch.setattr(certs.PfxSigner, "get_binary",
+                        lambda self, url, ca, accept="application/pdf", timeout=120: certs.BinaryResult(
+                            503, b"<html><body><h1>503 Service Unavailable</h1></body></html>", "text/html"))
+    r = admin.get(f"/api/companies/{company}/nfse/documents/{em['nfse_id']}/pdf")
+    assert r.status_code == 200 and r.headers["x-danfse-origem"] == "SISTEMA"
 
 
 def test_simples_without_retention_omits_rate(admin, company):

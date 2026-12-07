@@ -210,10 +210,11 @@ def nfse_pdf(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
     d = ctx.db.get(NfseDocument, doc_id)
     if d is None or d.company_id != ctx.company_id:
         raise DomainError("Nota não encontrada.", status_code=404)
-    pdf = svc.danfse(ctx.db, ctx.company, ctx.user, d)
+    pdf, origem = svc.danfse_pdf(ctx.db, ctx.company, ctx.user, d)
     ctx.db.commit()
     return Response(pdf, media_type="application/pdf",
-                    headers={"Content-Disposition": f'attachment; filename="NFSe-{d.numero or ""}-{d.chave}.pdf"'})
+                    headers={"Content-Disposition": f'attachment; filename="NFSe-{d.numero or ""}-{d.chave}.pdf"',
+                             "X-DANFSe-Origem": origem})
 
 
 # ------------------------------------------------------------------ Fator R

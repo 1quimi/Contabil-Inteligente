@@ -375,6 +375,19 @@ def _environment_of(xml: str, default: int) -> int:
     return int(amb) if amb in ("1", "2") else default
 
 
+def danfse_pdf(db: Session, company: Company, user: User | None, doc: NfseDocument) -> tuple[bytes, str]:
+    """PDF da nota: o DANFSe oficial do Ambiente Nacional; se o serviço falhar, o gerado pelo sistema a partir do XML
+    autorizado. Devolve (pdf, origem), com origem OFICIAL ou SISTEMA."""
+    from app.services import danfse as local
+    try:
+        return danfse(db, company, user, doc), "OFICIAL"
+    except DomainError as ex:  # serviço fora do ar, nota não encontrada lá ou sem certificado: usa o XML autorizado
+        pdf = local.render(doc.xml, doc.situacao)
+        audit(db, user, "nfse.danfse_local", "nfse_document", doc.id, company_id=company.id,
+              after={"motivo": ex.message[:300]})
+        return pdf, "SISTEMA"
+
+
 def danfse(db: Session, company: Company, user: User | None, doc: NfseDocument) -> bytes:
     """Baixa do Ambiente Nacional o DANFSe (PDF oficial) da nota, com o certificado da empresa: GET {ADN}/danfse/{chave}."""
     s = sync_for(db, company)
@@ -395,7 +408,8 @@ def danfse(db: Session, company: Company, user: User | None, doc: NfseDocument) 
     try:
         detalhe = _errors(json.loads(res.content.decode("utf-8", "replace") or "{}"))
     except ValueError:
-        detalhe = res.content[:200].decode("utf-8", "replace")
+        detalhe = re.sub(r"<[^>]+>", " ", res.content[:300].decode("utf-8", "replace"))
+        detalhe = " ".join(detalhe.split())[:200]
     if res.status == 404:
         raise DomainError("O Ambiente Nacional não encontrou o PDF desta nota" + (f": {detalhe}" if detalhe else ".")
                           , status_code=404)

@@ -103,4 +103,7 @@ ICP-Brasil em `CI_NFSE_CA_BUNDLE` (ou use o mesmo de `CI_ESOCIAL_CA_BUNDLE`). A 
   suspensa, deduções/reduções da base, obra, evento e intermediário devem ser emitidos no emissor nacional.
 - O e-mail leva o XML e a chave para consulta pública. O DANFSe (PDF oficial) é baixado pelo botão **PDF** nas listas de
   NFS-e, do Ambiente Nacional (`GET {ADN}/danfse/{chave}`) com o certificado da empresa; precisa de internet.
+  Se o serviço do Ambiente Nacional falhar (fora do ar, nota ainda não disponível lá ou sem certificado), o sistema gera
+  o DANFSe a partir do XML autorizado guardado (mesmos dados, chave de acesso e QR Code da consulta pública), com uma
+  observação no rodapé; a resposta traz o cabeçalho `X-DANFSe-Origem: OFICIAL|SISTEMA` e a geração local fica na auditoria.
 - Substituição de NFS-e e pedido de análise fiscal para cancelamento fora do prazo: pelo portal da NFS-e.
