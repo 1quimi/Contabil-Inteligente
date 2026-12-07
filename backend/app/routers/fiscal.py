@@ -195,6 +195,16 @@ def nfse_ignore(doc_id: int, body: IgnoreIn, ctx: CompanyCtx = Depends(require("
     return doc_out(d)
 
 
+@router.post(P + "/nfse/documents/{doc_id}/reimport")
+def nfse_reimport(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.editar"))):
+    d = ctx.db.get(NfseDocument, doc_id)
+    if d is None or d.company_id != ctx.company_id:
+        raise DomainError("Nota não encontrada.", status_code=404)
+    contab.reimport(ctx.db, ctx.company, ctx.user, d)
+    ctx.db.commit()
+    return doc_out(d)
+
+
 @router.get(P + "/nfse/documents/{doc_id}/xml")
 def nfse_xml(doc_id: int, ctx: CompanyCtx = Depends(require("fiscal.ver"))):
     d = ctx.db.get(NfseDocument, doc_id)

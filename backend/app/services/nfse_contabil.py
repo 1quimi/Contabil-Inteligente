@@ -273,8 +273,37 @@ def post(db: Session, company: Company, user: User | None, d: NfseDocument) -> s
     return d.contab_status
 
 
+def _reimportable(d: NfseDocument) -> bool:
+    """Sem lançamento ativo: pendente, não lançada, marcada para não lançar, sem lançamento ou estornada (se ainda válida)."""
+    return d.contab_status in ("PENDENTE", "ERRO", "IGNORADA", "NAO_SE_APLICA") or \
+        (d.contab_status == "ESTORNADA" and d.situacao == "NORMAL")
+
+
+def _reread(db: Session, company: Company, d: NfseDocument) -> None:
+    sp = db.begin_nested()
+    try:
+        nfse.refresh(company, d)
+        sp.commit()
+    except (DomainError, etree.XMLSyntaxError):
+        sp.rollback()  # XML ilegível: a nota fica com os dados que já tinha e o erro aparece ao lançar
+
+
+def reimport(db: Session, company: Company, user: User, d: NfseDocument) -> str:
+    """Relê o XML guardado e contabiliza a nota como se tivesse acabado de ser importada."""
+    if not _reimportable(d):
+        raise DomainError("Esta nota já está lançada. Para lançar de novo, estorne o lançamento em Lançamentos.", status_code=409)
+    antes = d.contab_status
+    _reread(db, company, d)
+    d.contab_status, d.contab_message = "PENDENTE", None
+    st = post(db, company, user, d)
+    audit(db, user, "nfse.reimportar", "nfse", d.id, company_id=company.id,
+          before={"contabilizacao": antes}, after={"contabilizacao": st, "mensagem": d.contab_message})
+    return st
+
+
 def post_pending(db: Session, company: Company, user: User, start: date | None, end: date | None,
                  ids: list[int] | None = None) -> dict:
+    """Reimporta (relê o XML guardado) e lança as notas pendentes ou não lançadas do período."""
     stmt = select(NfseDocument).where(NfseDocument.company_id == company.id,
                                       NfseDocument.contab_status.in_(("PENDENTE", "ERRO")))
     if start:
@@ -285,6 +314,7 @@ def post_pending(db: Session, company: Company, user: User, start: date | None, 
         stmt = stmt.where(NfseDocument.id.in_(ids))
     res = {"lancadas": 0, "erros": 0, "sem_lancamento": 0, "mensagens": []}
     for d in db.scalars(stmt.order_by(NfseDocument.competencia, NfseDocument.id).limit(2000)).all():
+        _reread(db, company, d)
         st = post(db, company, user, d)
         if st == "LANCADA":
             res["lancadas"] += 1

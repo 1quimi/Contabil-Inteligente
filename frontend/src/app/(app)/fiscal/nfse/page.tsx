@@ -41,6 +41,20 @@ function Nfse({ cid }: { cid: number }) {
   const [contas, setContas] = useState(false);
   const [ignorar, setIgnorar] = useState<any>(null);
   const [pdf, setPdf] = useState<number | null>(null);
+  const [reimp, setReimp] = useState<number | null>(null);
+
+  async function reimportar(n: any) {
+    if (!window.confirm(`Reimportar a NFS-e nº ${n.numero}? O sistema relê o XML guardado e faz o lançamento na contabilidade e o título no financeiro, `
+      + "como numa importação nova. Se essa receita ou despesa já foi lançada de outra forma (por exemplo, pelo extrato), não reimporte.")) return;
+    setErr(null); setMsg(null); setWarn([]); setReimp(n.id);
+    try {
+      const r = await api(`/companies/${cid}/nfse/documents/${n.id}/reimport`, { method: "POST" });
+      if (r.contabil.situacao === "LANCADA") setMsg(`NFS-e nº ${n.numero} reimportada e lançada na contabilidade e no financeiro.`);
+      else if (r.contabil.situacao === "ERRO") setErr(`NFS-e nº ${n.numero} reimportada, mas não lançada: ${r.contabil.mensagem}`);
+      else setMsg(`NFS-e nº ${n.numero} reimportada: ${r.contabil.situacao_nome.toLowerCase()}.`);
+      cfg.refresh(); docs.refresh();
+    } catch (e: any) { setErr(e.message); } finally { setReimp(null); window.scrollTo(0, 0); }
+  }
 
   async function baixarPdf(n: any) {
     setErr(null); setPdf(n.id);
@@ -49,12 +63,13 @@ function Nfse({ cid }: { cid: number }) {
   }
 
   async function postPending() {
-    if (!window.confirm("Lançar na contabilidade as notas pendentes com competência no período escolhido? Se a receita ou a despesa de alguma delas já foi lançada "
+    if (!window.confirm("Reimportar as notas pendentes com competência no período escolhido? O sistema relê o XML de cada uma e faz o lançamento e o título. "
+      + "Se a receita ou a despesa de alguma delas já foi lançada "
       + "de outra forma (por exemplo, classificando o extrato bancário), marque essa nota como \"Não lançar\" antes.")) return;
     setErr(null); setMsg(null); setWarn([]); setPosting(true);
     try {
       const r = await api(`/companies/${cid}/nfse/accounting/post`, { body: { start: p.start, end: p.end } });
-      setMsg(`${r.lancadas} nota(s) lançada(s) na contabilidade e no financeiro.${r.erros ? ` ${r.erros} não lançada(s): veja o motivo na lista.` : ""}`);
+      setMsg(`${r.lancadas} nota(s) reimportada(s) e lançada(s) na contabilidade e no financeiro.${r.erros ? ` ${r.erros} não lançada(s): veja o motivo na lista.` : ""}`);
       setWarn(r.mensagens || []);
       cfg.refresh(); docs.refresh();
     } catch (e: any) { setErr(e.message); } finally { setPosting(false); }
@@ -102,7 +117,7 @@ function Nfse({ cid }: { cid: number }) {
       <div className="mb-4">
         <Card title="Contabilização das notas" actions={can("fiscal.editar") && <div className="flex flex-wrap gap-2">
           <Button variant="secondary" onClick={() => setContas(true)}>Contas da contabilização</Button>
-          <Button loading={posting} disabled={!c?.contab_pendentes} onClick={postPending}><BookCheck size={16} /> Lançar pendentes do período</Button></div>}>
+          <Button loading={posting} disabled={!c?.contab_pendentes} onClick={postPending}><BookCheck size={16} /> Reimportar pendentes do período</Button></div>}>
           <div className="space-y-1 text-sm text-slate-600">
             <p>Cada nota importada (do Ambiente Nacional, por XML ou emitida pelo sistema) gera o lançamento na competência e o título no financeiro pelo valor líquido:
               serviço prestado em <b>Clientes × Receita de serviços</b>, serviço tomado em <b>Despesa × Fornecedores</b>, com ISS e tributos federais retidos em contas
@@ -110,7 +125,7 @@ function Nfse({ cid }: { cid: number }) {
             <p>Dê baixa no título a partir do extrato (o recebimento ou pagamento entra no título), em vez de classificar o crédito do banco direto em receita, para não
               lançar a mesma receita duas vezes.</p>
             {c && c.contab_pendentes > 0 && <p className="text-amber-700">{c.contab_pendentes} nota(s) pendente(s) ou não lançada(s) no total (inclui as importadas antes desta
-              função). Use o período abaixo para escolher quais lançar.</p>}
+              função). Reimporte uma a uma pelo link "Reimportar" na lista ou todas as do período abaixo pelo botão acima.</p>}
           </div>
         </Card>
       </div>
@@ -150,8 +165,13 @@ function Nfse({ cid }: { cid: number }) {
                   <td className={td}>{n.situacao === "NORMAL" ? <Badge tone="green">Normal</Badge> : <Badge tone="red">{n.situacao === "CANCELADA" ? "Cancelada" : "Substituída"}</Badge>}</td>
                   <td className={td}><Badge tone={CONTAB[n.contabil.situacao] || "gray"}>{n.contabil.situacao_nome}</Badge>
                     {n.contabil.mensagem && <div className="max-w-xs text-xs text-slate-500">{n.contabil.mensagem}</div>}
-                    {can("fiscal.editar") && ["PENDENTE", "ERRO"].includes(n.contabil.situacao) &&
-                      <button className="text-xs text-navy-700 hover:underline" onClick={() => setIgnorar(n)}>Não lançar</button>}</td>
+                    {can("fiscal.editar") && <div className="flex flex-wrap gap-x-3">
+                      {(["PENDENTE", "ERRO", "IGNORADA"].includes(n.contabil.situacao)
+                        || (["NAO_SE_APLICA", "ESTORNADA"].includes(n.contabil.situacao) && n.situacao === "NORMAL")) &&
+                        <button className="text-xs font-medium text-navy-700 hover:underline disabled:opacity-50" disabled={reimp === n.id}
+                          onClick={() => reimportar(n)}>{reimp === n.id ? "Reimportando..." : "Reimportar"}</button>}
+                      {["PENDENTE", "ERRO"].includes(n.contabil.situacao) &&
+                        <button className="text-xs text-navy-700 hover:underline" onClick={() => setIgnorar(n)}>Não lançar</button>}</div>}</td>
                   <td className={td + " whitespace-nowrap text-right"}>
                     <button className="inline-flex items-center gap-1 text-navy-700 hover:underline disabled:opacity-50" disabled={pdf === n.id} onClick={() => baixarPdf(n)}>
                       <FileText size={14} /> {pdf === n.id ? "Baixando..." : "PDF"}</button>

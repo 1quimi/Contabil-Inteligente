@@ -170,3 +170,39 @@ def test_emitter_settings_from_xml(admin, company):
     assert s["descricao"] == "Consultoria em gestão empresarial" and s["municipio"] == "3550308"
     last = admin.post(c).json()  # sem arquivo: a última nota emitida importada
     assert last["ultimo_numero"] == 42 and last["op_simp_nac"] == "1" and last["proximo_numero"] == 43
+
+
+def test_reimport_old_notes(admin, company, db):
+    """Notas importadas antes da contabilização automática: reimportar relê o XML e lança (uma a uma ou em lote)."""
+    from sqlalchemy import update
+    from app.models import NfseDocument
+    c = f"/api/companies/{company}"
+    assert send(admin, company, nota(20, toma=TOMADOR), nota(21, toma=TOMADOR), nota(22, toma=TOMADOR))["novas"] == 3
+    d = docs(admin, company)
+    # simula o estado deixado pela migração 0009: sem lançamento e com dados desatualizados
+    for n in ("20", "21", "22"):
+        r = admin.post(f"{c}/entries/{d[n]['contabil']['lancamento_id']}/reverse", json={"reason": "Teste de reimportação"})
+        assert r.status_code == 201, r.text
+    db.execute(update(NfseDocument).where(NfseDocument.id.in_([d[n]["id"] for n in ("20", "21", "22")])).values(
+        contab_status="PENDENTE", contab_message="Importada antes da contabilização automática.", entry_id=None,
+        title_id=None, tomador_nome=None, descricao=None))
+    db.commit()
+    d = docs(admin, company)
+    assert d["20"]["contabil"]["situacao"] == "PENDENTE" and d["20"]["tomador"]["nome"] is None
+
+    r = admin.post(f"{c}/nfse/documents/{d['20']['id']}/reimport")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    assert out["contabil"]["situacao"] == "LANCADA" and out["contabil"]["lancamento_id"]
+    assert out["tomador"]["nome"] == "Tomador 1122" and out["descricao"] == "Consultoria em gestão empresarial"
+    assert admin.post(f"{c}/nfse/documents/{d['20']['id']}/reimport").status_code == 409  # já lançada
+
+    # marcada para não lançar: reimportar desfaz a escolha
+    admin.post(f"{c}/nfse/documents/{d['21']['id']}/ignore", json={"motivo": "Receita já lançada pelo extrato"})
+    assert admin.post(f"{c}/nfse/documents/{d['21']['id']}/reimport").json()["contabil"]["situacao"] == "LANCADA"
+
+    # em lote, pelo período
+    res = admin.post(f"{c}/nfse/accounting/post", json={"start": "2026-03-01", "end": "2026-03-31"}).json()
+    assert res["lancadas"] == 1
+    d = docs(admin, company)
+    assert d["22"]["contabil"]["situacao"] == "LANCADA" and d["22"]["tomador"]["nome"] == "Tomador 1122"

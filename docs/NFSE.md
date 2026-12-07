@@ -56,9 +56,12 @@ competência da nota, o lançamento (origem "Notas fiscais") e o título no fina
 - Nota cancelada ou substituída: o título é cancelado e o lançamento estornado. Se o título já teve baixa, a nota fica
   "cancelada com baixa" para você estornar a baixa e cancelar o título.
 - Se uma conta faltar ou o período estiver encerrado, a nota é guardada mesmo assim e fica "não lançada", com o motivo;
-  depois de corrigir, use **Lançar pendentes do período**.
+  depois de corrigir, use **Reimportar pendentes do período**.
 - **Notas importadas antes desta função** ficam pendentes: se a receita delas já foi lançada pelo extrato bancário,
-  marque "Não lançar"; as demais, lance pelo botão.
+  marque "Não lançar"; as demais, use **Reimportar** na linha da nota ou **Reimportar pendentes do período**. Reimportar
+  relê o XML guardado (atualiza número, datas, valores, partes e descrição) e faz o lançamento e o título como numa
+  importação nova. Também vale para nota marcada "Não lançar" (desfaz a escolha) e para nota válida cujo lançamento foi
+  estornado; nota já lançada não pode ser reimportada (estorne antes, em Lançamentos).
 - Daqui em diante, dê baixa nos títulos a partir do extrato em vez de classificar o crédito do banco direto em receita,
   para não lançar a mesma receita duas vezes.
 

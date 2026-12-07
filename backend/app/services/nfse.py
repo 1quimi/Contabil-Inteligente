@@ -159,6 +159,30 @@ def _apply_event(d: NfseDocument, ev: dict) -> None:
         d.situacao = CANCELAMENTOS[ev["codigo"]]
 
 
+def _fill(d: NfseDocument, info: dict) -> None:
+    """Campos da nota lidos do XML (número, datas, valores, partes, descrição)."""
+    d.numero = (info["numero"] or "")[:20] or None
+    d.emissao = info["emissao"]
+    d.competencia = info["competencia"] or (info["emissao"].date() if info["emissao"] else None)
+    d.valor_servicos, d.valor_liquido, d.valor_iss = info["valor_servicos"], info["valor_liquido"], info["valor_iss"]
+    d.emitente_doc = info["emitente_doc"]
+    d.emitente_nome = (info["emitente_nome"] or "")[:200] or None
+    d.tomador_doc = (info["tomador_doc"] or "")[:14] or None
+    d.tomador_nome = (info["tomador_nome"] or "")[:200] or None
+    d.municipio = (info["municipio"] or "")[:7] or None
+    d.descricao = (info["descricao"] or "")[:500] or None
+
+
+def refresh(company: Company, d: NfseDocument) -> None:
+    """Relê o XML guardado da nota e atualiza os campos (a chave, a situação e os eventos ficam como estão)."""
+    info = parse(d.xml)
+    if info["tipo"] != "NFSE" or info.get("chave") != d.chave:
+        raise DomainError("O XML guardado não corresponde a esta nota.")
+    _fill(d, info)
+    d.direcao = ("EMITIDA" if info["emitente_doc"] == company.cnpj else
+                 "RECEBIDA" if info["tomador_doc"] == company.cnpj else "TERCEIRO")
+
+
 def store(db: Session, company: Company, user: User | None, xml: str, nsu: int | None, origem: str) -> str:
     """Guarda uma NFS-e ou aplica um evento. Devolve NOVA, EXISTENTE, EVENTO, EVENTO_PENDENTE ou OUTRA_EMPRESA."""
     info = parse(xml)
@@ -186,13 +210,8 @@ def store(db: Session, company: Company, user: User | None, xml: str, nsu: int |
     if direcao == "TERCEIRO" and origem == "ARQUIVO":
         return "OUTRA_EMPRESA"
     d = NfseDocument(company_id=company.id, chave=info["chave"][:60], nsu=nsu, origem=origem, direcao=direcao,
-                     numero=(info["numero"] or "")[:20] or None, emissao=info["emissao"], competencia=info["competencia"]
-                     or (info["emissao"].date() if info["emissao"] else None), valor_servicos=info["valor_servicos"],
-                     valor_liquido=info["valor_liquido"], valor_iss=info["valor_iss"], emitente_doc=info["emitente_doc"],
-                     emitente_nome=(info["emitente_nome"] or "")[:200] or None, tomador_doc=(info["tomador_doc"] or "")[:14] or None,
-                     tomador_nome=(info["tomador_nome"] or "")[:200] or None, municipio=(info["municipio"] or "")[:7] or None,
-                     descricao=(info["descricao"] or "")[:500] or None, situacao="NORMAL", eventos=[], xml=xml,
-                     created_by=user.id if user else None)
+                     situacao="NORMAL", eventos=[], xml=xml, created_by=user.id if user else None)
+    _fill(d, info)
     db.add(d)
     pend = dict((s.data or {}).get("eventos_pendentes") or {})
     for ev in pend.pop(info["chave"], []):
