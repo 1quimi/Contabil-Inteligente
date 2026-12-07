@@ -173,6 +173,12 @@ def layout_for(environment: int, now: datetime) -> str:
     return LEIAUTE_ANTIGO
 
 
+def iss_pelo_simples_sem_retencao(cfg, tp_ret_issqn: str | None) -> bool:
+    """ME/EPP com o ISS apurado no Simples Nacional e sem retenção: a SEFIN não aceita alíquota na DPS (E0625),
+    porque usa a da faixa do Simples."""
+    return cfg.op_simp_nac == "3" and (cfg.reg_ap_trib_sn or "1") == "1" and (tp_ret_issqn or "1") == "1"
+
+
 def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: datetime,
               layout: str | None = None) -> tuple[str, bytes]:
     novo = (layout or layout_for(cfg.environment, now)) == LEIAUTE_NOVO
@@ -254,7 +260,7 @@ def build_dps(company: Company, cfg: NfseEmitConfig, numero: int, d: dict, now: 
         _sub(tm, "tpImunidade", d.get("tp_imunidade") or "0")
     tp_ret = d.get("tp_ret_issqn") or ("2" if d.get("iss_retido") else "1")
     _sub(tm, "tpRetISSQN", tp_ret if trib_issqn == "1" else "1")
-    if trib_issqn == "1" and d.get("aliquota") not in (None, ""):
+    if trib_issqn == "1" and d.get("aliquota") not in (None, "") and not iss_pelo_simples_sem_retencao(cfg, tp_ret):
         _sub(tm, "pAliq", _money(d["aliquota"]))
     pc = d.get("pis_cofins") or {}
     fed = [(k, _d(d.get(k))) for k in ("ret_cp", "ret_irrf", "ret_csll")]

@@ -341,7 +341,9 @@ export function NfseForm({ cid, cfg, onClose, onDone }: { cid: number; cfg: any;
           {f.trib_issqn === "2" && <Field label="Tipo de imunidade" className="sm:col-span-3"><Select value={f.tp_imunidade} onChange={set("tp_imunidade")}><Opt o={o.tp_imunidade} empty="Selecione" /></Select></Field>}
           {f.trib_issqn === "1" && <>
             <Field label="Retenção do ISSQN"><Select value={f.tp_ret_issqn} onChange={set("tp_ret_issqn")}><Opt o={o.tp_ret_issqn} /></Select></Field>
-            <Field label="Alíquota do ISS (%)" hint="Em branco: a SEFIN usa a do município"><Input inputMode="decimal" value={f.aliquota} onChange={set("aliquota")} /></Field>
+            {cfg.op_simp_nac === "3" && (cfg.reg_ap_trib_sn || "1") === "1" && f.tp_ret_issqn === "1"
+              ? <Ro label="Alíquota do ISS" value="Pela faixa do Simples Nacional (sem retenção, a alíquota não vai na nota)" />
+              : <Field label="Alíquota do ISS (%)" hint="Em branco: a SEFIN usa a do município"><Input inputMode="decimal" value={f.aliquota} onChange={set("aliquota")} /></Field>}
             <Ro label="Base de cálculo estimada" value={money(t.base)} />
           </>}
         </div>

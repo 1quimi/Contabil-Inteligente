@@ -431,3 +431,12 @@ def test_danfse_pdf_download(admin, company, monkeypatch):
                             404, json.dumps({"Erros": [{"Codigo": "E404", "Descricao": "NFS-e não encontrada"}]}).encode(), "application/json"))
     r = admin.get(f"/api/companies/{company}/nfse/documents/{em['nfse_id']}/pdf")
     assert r.status_code == 404 and "NFS-e não encontrada" in r.json()["detail"]
+
+
+def test_simples_without_retention_omits_rate(admin, company):
+    _setup(admin, company)  # optante ME/EPP, ISS pelo Simples (regApTribSN 1)
+    url = f"/api/companies/{company}/nfse/emissions/preview"
+    r = admin.post(url, json={**EMISSAO, "aliquota": "2.00"}).json()
+    assert r["erros"] == [] and "<pAliq>" not in r["xml"]  # a SEFIN recusa com E0625
+    r = admin.post(url, json={**EMISSAO, "aliquota": "2.00", "tp_ret_issqn": "2"}).json()
+    assert r["erros"] == [] and "<pAliq>2.00</pAliq>" in r["xml"]
