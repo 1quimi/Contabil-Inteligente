@@ -20,6 +20,7 @@ from app.models import (
     OfxImport,
     Reconciliation,
     ReconMethod,
+    Settlement,
     TxNature,
     TxStatus,
     User,
@@ -130,17 +131,22 @@ def import_ofx(db: Session, company_id: int, user: User, filename: str, raw: byt
             imp.imported_transactions += 1
         db.flush()
         classifier = classifier or Classifier(db, company_id)
-        auto_posted = 0
+        auto_posted = settled = 0
+        from app.services import auto_settle
         for tx in new_txs:
             s = classifier.apply(tx)
+            if auto_settle.settle_from_statement(db, company_id, user, tx):  # título em aberto com o mesmo valor: baixa
+                settled += 1
+                continue
             if (company.auto_post_high_confidence and s.level == Confidence.ALTA and s.account_id
                     and tx.possible_duplicate_of_id is None):
                 post_transaction(db, company_id, user, tx, s.account_id, s.cost_center_id, None, automatic=True)
                 auto_posted += 1
         audit(db, user, "ofx.importar", "ofx_import", imp.id, company_id=company_id, after={
             "arquivo": filename, "conta_bancaria": ba.id, "total": imp.total_transactions,
-            "novas": imp.imported_transactions, "duplicadas": imp.duplicate_transactions, "contabilizadas_automaticamente": auto_posted})
-        results.append({"import": imp, "bank_account": ba, "auto_posted": auto_posted})
+            "novas": imp.imported_transactions, "duplicadas": imp.duplicate_transactions, "contabilizadas_automaticamente": auto_posted,
+            "titulos_baixados": settled})
+        results.append({"import": imp, "bank_account": ba, "auto_posted": auto_posted, "settled": settled})
     return {"results": results, "bank_name": parsed.bank_name}
 
 
@@ -277,3 +283,103 @@ def reclassify_pending(db: Session, company_id: int, bank_account_id: int | None
 
 def candidate_window():
     return timedelta(days=3)
+
+
+# ------------------------------------------------------------------ exclusão das movimentações do extrato
+
+PURGE_CONFIRMATION = "EXCLUIR"
+
+
+def _purge_scope(db: Session, company_id: int, bank_account_id: int | None) -> list[BankTransaction]:
+    stmt = select(BankTransaction).where(BankTransaction.company_id == company_id)
+    if bank_account_id:
+        ba = db.get(BankAccount, bank_account_id)
+        if ba is None or ba.company_id != company_id:
+            raise DomainError("Conta bancária não encontrada.", status_code=404)
+        stmt = stmt.where(BankTransaction.bank_account_id == bank_account_id)
+    return list(db.scalars(stmt.order_by(BankTransaction.id)))
+
+
+def _generated_entry(db: Session, tx: BankTransaction) -> JournalEntry | None:
+    """Lançamento criado a partir da movimentação (classificação, baixa de título ou pagamento da folha)."""
+    if tx.status != TxStatus.CONTABILIZADO or not tx.journal_entry_id:
+        return None
+    e = db.get(JournalEntry, tx.journal_entry_id)
+    return e if e is not None and e.status == EntryStatus.CONTABILIZADO else None
+
+
+def purge_preview(db: Session, company_id: int, bank_account_id: int | None) -> dict:
+    txs = _purge_scope(db, company_id, bank_account_id)
+    banco = outros = conciliadas = 0
+    for tx in txs:
+        e = _generated_entry(db, tx)
+        if e is not None:
+            if e.origin == EntryOrigin.BANCO:
+                banco += 1
+            else:
+                outros += 1
+        elif tx.status == TxStatus.CONCILIADO:
+            conciliadas += 1
+    imports = db.scalar(select(func.count()).select_from(OfxImport).where(
+        OfxImport.company_id == company_id, *([OfxImport.bank_account_id == bank_account_id] if bank_account_id else [])))
+    return {"movimentacoes": len(txs), "importacoes": imports or 0,
+            "pendentes": sum(1 for t in txs if t.status == TxStatus.PENDENTE),
+            "ignoradas": sum(1 for t in txs if t.status == TxStatus.IGNORADO),
+            "possiveis_duplicadas": sum(1 for t in txs if t.possible_duplicate_of_id),
+            "lancamentos_do_extrato": banco, "baixas_e_pagamentos": outros, "conciliadas": conciliadas,
+            "confirmacao": PURGE_CONFIRMATION}
+
+
+def purge_statements(db: Session, company_id: int, user: User, bank_account_id: int | None, reason: str,
+                     confirmation: str, include_settlements: bool = False) -> dict:
+    """Exclui as movimentações importadas dos extratos (e os registros das importações OFX).
+
+    Nada é apagado da contabilidade: os lançamentos gerados pela classificação das movimentações são estornados
+    (com o motivo). Baixas de títulos e pagamentos da folha feitos a partir do extrato continuam valendo, só deixam
+    de apontar para a movimentação, a menos que se peça para estorná-los também. Conciliações com lançamentos que já
+    existiam são desfeitas (o lançamento fica). As regras de classificação e o aprendizado são mantidos.
+    """
+    if (confirmation or "").strip().upper() != PURGE_CONFIRMATION:
+        raise DomainError(f'Para confirmar, digite {PURGE_CONFIRMATION}.')
+    reason = (reason or "").strip()
+    if len(reason) < 5:
+        raise DomainError("Informe o motivo da exclusão.")
+    txs = _purge_scope(db, company_id, bank_account_id)
+    if not txs:
+        raise DomainError("Não há movimentações de extrato para excluir.", status_code=409)
+    motive = f"Exclusão das movimentações do extrato: {reason}"
+    reversed_ids: set[int] = set()
+    estornados = mantidos = 0
+    for tx in txs:
+        e = _generated_entry(db, tx)
+        if e is None or e.id in reversed_ids:
+            continue
+        if e.origin == EntryOrigin.BANCO or include_settlements:
+            reverse_entry(db, company_id, e.id, user, motive)
+            reversed_ids.add(e.id)
+            estornados += 1
+        else:
+            mantidos += 1
+    ids = [t.id for t in txs]
+    conciliacoes = 0
+    for rec in db.scalars(select(Reconciliation).where(Reconciliation.bank_transaction_id.in_(ids))):
+        db.delete(rec)
+        conciliacoes += 1
+    for s in db.scalars(select(Settlement).where(Settlement.bank_transaction_id.in_(ids))):
+        s.bank_transaction_id = None
+    db.flush()
+    db.execute(BankTransaction.__table__.update().where(BankTransaction.id.in_(ids)).values(possible_duplicate_of_id=None))
+    db.execute(BankTransaction.__table__.update().where(BankTransaction.possible_duplicate_of_id.in_(ids))
+               .values(possible_duplicate_of_id=None))
+    db.execute(BankTransaction.__table__.delete().where(BankTransaction.id.in_(ids)))
+    imp_stmt = OfxImport.__table__.delete().where(OfxImport.company_id == company_id)
+    if bank_account_id:
+        imp_stmt = imp_stmt.where(OfxImport.bank_account_id == bank_account_id)
+    importacoes = db.execute(imp_stmt).rowcount
+    db.expire_all()
+    res = {"movimentacoes": len(ids), "importacoes": importacoes, "lancamentos_estornados": estornados,
+           "baixas_mantidas": mantidos, "conciliacoes_desfeitas": conciliacoes}
+    audit(db, user, "extrato.excluir_movimentacoes", "company", company_id, company_id=company_id,
+          after={**res, "conta_bancaria": bank_account_id or "todas", "estornar_baixas": include_settlements, "motivo": reason})
+    db.flush()
+    return res

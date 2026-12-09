@@ -9,7 +9,7 @@ ALL = {
     "relatorios.ver", "relatorios.notas",
     "folha.ver", "folha.editar", "folha.fechar", "folha.tabelas",
     "esocial.ver", "esocial.gerar", "esocial.enviar", "certificados.gerenciar",
-    "fiscal.ver", "fiscal.editar",
+    "fiscal.ver", "fiscal.editar", "fiscal.emitir",
     "usuarios.gerenciar", "auditoria.ver", "sistema.configurar", "assistente.usar",
 }
 

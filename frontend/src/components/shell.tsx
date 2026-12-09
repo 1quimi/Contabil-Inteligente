@@ -1,9 +1,10 @@
 "use client";
 import {
+  FilePlus2, Scale,
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
-  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send, Receipt, Percent, Sparkles, ShieldCheck,
+  BadgeCheck, Calculator, Settings2, Table2, KeyRound, Send, Receipt, Percent, Sparkles, ShieldCheck, PlayCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -18,6 +19,7 @@ const NAV: { group: string; items: Item[] }[] = [
   { group: "Geral", items: [
     { href: "/painel", label: "Painel", icon: LayoutDashboard },
     { href: "/empresas", label: "Empresas", icon: Building2 },
+    { href: "/rotina", label: "Rotina do mês", icon: PlayCircle, perm: "financeiro.ver" },
     { href: "/assistente", label: "Assistente", icon: Sparkles, perm: "assistente.usar" },
   ] },
   { group: "Contabilidade", items: [
@@ -46,7 +48,9 @@ const NAV: { group: string; items: Item[] }[] = [
   ] },
   { group: "Fiscal", items: [
     { href: "/fiscal/nfse", label: "NFS-e (Ambiente Nacional)", icon: Receipt, perm: "fiscal.ver" },
+    { href: "/fiscal/emitir-nfse", label: "Emitir NFS-e", icon: FilePlus2, perm: "fiscal.ver" },
     { href: "/fiscal/fator-r", label: "Fator R", icon: Percent, perm: "fiscal.ver" },
+    { href: "/fiscal/simulador", label: "Simulador tributário", icon: Scale, perm: "fiscal.ver" },
   ] },
   { group: "eSocial", items: [
     { href: "/esocial", label: "Eventos e envio", icon: Send, perm: "esocial.ver" },

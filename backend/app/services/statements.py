@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session, aliased
 from app.models import Account, AccountType, DfcGroup, EntryOrigin, JournalEntry, JournalLine
 from app.services.common import DomainError, money
 from app.services.finance import cash_account_ids
-from app.services.ledger import movements
+from app.services.ledger import closing_entry_ids, movements
 
 ZERO = Decimal("0.00")
 DFC_LABELS = {
@@ -168,6 +168,7 @@ def equity_statement(db: Session, company_id: int, start: date, end: date) -> di
     add("Resultado líquido do período", RES, period_result)
 
     pl_accounts = [a.id for a in by_id.values() if _column_of(a, cols, by_id)]
+    closing_ids = closing_entry_ids(db, company_id)  # encerramento e os estornos dele
     cash = set()
     try:
         cash = set(cash_account_ids(db, company_id))
@@ -182,11 +183,11 @@ def equity_statement(db: Session, company_id: int, start: date, end: date) -> di
             if c:
                 deltas[c] = deltas.get(c, ZERO) + l.credit - l.debit
             elif l.account_id in result_ids:
-                if entry.origin == EntryOrigin.ENCERRAMENTO:
+                if entry.id in closing_ids:
                     deltas[RES] = deltas.get(RES, ZERO) + l.credit - l.debit
             else:
                 others.append(acc)
-        if entry.origin == EntryOrigin.ENCERRAMENTO:
+        if entry.id in closing_ids:
             label = "Apuração e transferência do resultado do exercício"
         elif any(a.id == keys.get("lucros_distribuir") for a in others) or (
                 others and all(a.id in cash for a in others) and all(

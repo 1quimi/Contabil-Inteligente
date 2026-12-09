@@ -198,6 +198,7 @@ def add_dependent(emp_id: int, body: DependentIn, ctx: CompanyCtx = Depends(requ
     ctx.db.add(d)
     ctx.db.flush()
     audit(ctx.db, ctx.user, "dependente.criar", "dependent", d.id, company_id=ctx.company_id, after={"funcionario": e.id, "nome": d.name})
+    emp_svc.personal_change(ctx.db, e, ["dependentes"], ctx.user)
     ctx.db.commit()
     return {"id": d.id}
 
@@ -214,6 +215,7 @@ def update_dependent(emp_id: int, dep_id: int, body: DependentIn, ctx: CompanyCt
     for k, v in data.items():
         setattr(d, k, v)
     audit(ctx.db, ctx.user, "dependente.editar", "dependent", d.id, company_id=ctx.company_id, after={"funcionario": e.id, "nome": d.name})
+    emp_svc.personal_change(ctx.db, e, ["dependentes"], ctx.user)
     ctx.db.commit()
     return {"id": d.id}
 

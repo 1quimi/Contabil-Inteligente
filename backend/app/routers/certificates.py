@@ -72,6 +72,7 @@ async def upload_pfx(file: UploadFile = File(...), password: str = Form(""), lab
     _key, cert, _chain = svc.load_pfx(data, password)
     d = svc.describe(cert)
     _duplicate(db, user, d["thumbprint"])
+    comp = svc.owner_company(db, user.office_id, d.get("holder_doc"), comp)
     c = Certificate(office_id=user.office_id, company_id=comp.id if comp else None, source=CertSource.PFX, label=label.strip(),
                     pfx=base64.b64encode(data).decode(), password=password or None, active=True, created_by=user.id, **d)
     db.add(c)
@@ -111,6 +112,7 @@ def register_windows(body: WindowsIn, user: User = Depends(require_office(PERM))
         raise DomainError("O Windows não tem a chave privada deste certificado (reinstale o A1 com a chave).")
     _duplicate(db, user, tp)
     d = {k: found[k] for k in ("subject", "holder_name", "holder_doc", "issuer", "serial", "thumbprint", "not_before", "not_after")}
+    comp = svc.owner_company(db, user.office_id, d.get("holder_doc"), comp)
     c = Certificate(office_id=user.office_id, company_id=comp.id if comp else None, source=CertSource.WINDOWS,
                     label=body.label.strip(), active=True, created_by=user.id, **d)
     db.add(c)

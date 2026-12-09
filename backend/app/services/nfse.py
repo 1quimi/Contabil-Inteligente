@@ -7,9 +7,8 @@ API do contribuinte (manual "APIs ADN - Contribuintes", gov.br/nfse):
   ChaveAcesso, TipoDocumento, TipoEvento, ArquivoXml em gzip + base64, DataHoraGeracao), Alertas e Erros.
   Até 50 documentos por consulta; HTTP 404 = nada novo; HTTP 429 = limite de consultas excedido.
 
-A consulta não altera nada no ADN. As notas guardadas alimentam o faturamento do Fator R e os relatórios; não geram
-lançamentos contábeis automáticos (a receita já entra pelos extratos e pelo financeiro, e lançá-la de novo duplicaria o
-faturamento na contabilidade).
+A consulta não altera nada no ADN. As notas guardadas alimentam o faturamento do Fator R e geram os lançamentos
+contábeis e os títulos no financeiro (veja nfse_contabil).
 """
 from __future__ import annotations
 
@@ -160,6 +159,30 @@ def _apply_event(d: NfseDocument, ev: dict) -> None:
         d.situacao = CANCELAMENTOS[ev["codigo"]]
 
 
+def _fill(d: NfseDocument, info: dict) -> None:
+    """Campos da nota lidos do XML (número, datas, valores, partes, descrição)."""
+    d.numero = (info["numero"] or "")[:20] or None
+    d.emissao = info["emissao"]
+    d.competencia = info["competencia"] or (info["emissao"].date() if info["emissao"] else None)
+    d.valor_servicos, d.valor_liquido, d.valor_iss = info["valor_servicos"], info["valor_liquido"], info["valor_iss"]
+    d.emitente_doc = info["emitente_doc"]
+    d.emitente_nome = (info["emitente_nome"] or "")[:200] or None
+    d.tomador_doc = (info["tomador_doc"] or "")[:14] or None
+    d.tomador_nome = (info["tomador_nome"] or "")[:200] or None
+    d.municipio = (info["municipio"] or "")[:7] or None
+    d.descricao = (info["descricao"] or "")[:500] or None
+
+
+def refresh(company: Company, d: NfseDocument) -> None:
+    """Relê o XML guardado da nota e atualiza os campos (a chave, a situação e os eventos ficam como estão)."""
+    info = parse(d.xml)
+    if info["tipo"] != "NFSE" or info.get("chave") != d.chave:
+        raise DomainError("O XML guardado não corresponde a esta nota.")
+    _fill(d, info)
+    d.direcao = ("EMITIDA" if info["emitente_doc"] == company.cnpj else
+                 "RECEBIDA" if info["tomador_doc"] == company.cnpj else "TERCEIRO")
+
+
 def store(db: Session, company: Company, user: User | None, xml: str, nsu: int | None, origem: str) -> str:
     """Guarda uma NFS-e ou aplica um evento. Devolve NOVA, EXISTENTE, EVENTO, EVENTO_PENDENTE ou OUTRA_EMPRESA."""
     info = parse(xml)
@@ -174,7 +197,11 @@ def store(db: Session, company: Company, user: User | None, xml: str, nsu: int |
             pend[info["chave"]] = [*pend.get(info["chave"], []), {k: ev.get(k) for k in ("codigo", "descricao", "data", "nsu")}]
             s.data = {**(s.data or {}), "eventos_pendentes": pend}
             return "EVENTO_PENDENTE"
+        antes = d.situacao
         _apply_event(d, ev)
+        if antes == "NORMAL" and d.situacao != "NORMAL":
+            from app.services import nfse_contabil
+            nfse_contabil.on_cancel(db, company, user, d)
         return "EVENTO"
     if db.scalar(select(NfseDocument.id).where(NfseDocument.company_id == company.id, NfseDocument.chave == info["chave"])):
         return "EXISTENTE"
@@ -183,19 +210,16 @@ def store(db: Session, company: Company, user: User | None, xml: str, nsu: int |
     if direcao == "TERCEIRO" and origem == "ARQUIVO":
         return "OUTRA_EMPRESA"
     d = NfseDocument(company_id=company.id, chave=info["chave"][:60], nsu=nsu, origem=origem, direcao=direcao,
-                     numero=(info["numero"] or "")[:20] or None, emissao=info["emissao"], competencia=info["competencia"]
-                     or (info["emissao"].date() if info["emissao"] else None), valor_servicos=info["valor_servicos"],
-                     valor_liquido=info["valor_liquido"], valor_iss=info["valor_iss"], emitente_doc=info["emitente_doc"],
-                     emitente_nome=(info["emitente_nome"] or "")[:200] or None, tomador_doc=(info["tomador_doc"] or "")[:14] or None,
-                     tomador_nome=(info["tomador_nome"] or "")[:200] or None, municipio=(info["municipio"] or "")[:7] or None,
-                     descricao=(info["descricao"] or "")[:500] or None, situacao="NORMAL", eventos=[], xml=xml,
-                     created_by=user.id if user else None)
+                     situacao="NORMAL", eventos=[], xml=xml, created_by=user.id if user else None)
+    _fill(d, info)
     db.add(d)
     pend = dict((s.data or {}).get("eventos_pendentes") or {})
     for ev in pend.pop(info["chave"], []):
         _apply_event(d, ev)
     s.data = {**(s.data or {}), "eventos_pendentes": pend}
     db.flush()
+    from app.services import nfse_contabil
+    nfse_contabil.post(db, company, user, d)
     return "NOVA"
 
 
@@ -253,9 +277,14 @@ def _errors(body: dict) -> str:
 
 def _certificate(db: Session, company: Company, s: NfseSync) -> Certificate:
     from app.services import esocial as es
-    cid = s.certificate_id or es.config_for(db, company).certificate_id
+    from app.models import NfseEmitConfig
+    emit_cfg = db.get(NfseEmitConfig, company.id)
+    cid = s.certificate_id or es.config_for(db, company).certificate_id or (emit_cfg.certificate_id if emit_cfg else None)
     cert = db.get(Certificate, cid) if cid else None
-    if cert is None or cert.office_id != company.office_id or cert.company_id not in (None, company.id):
+    from app.services import certificates as certs
+    if not certs.usable_by(cert, company):
+        cert = certs.own_certificate(db, company)  # nenhum escolhido: o e-CNPJ da própria empresa
+    if cert is None:
         raise DomainError("Escolha o certificado A1 da empresa para consultar as NFS-e no Ambiente Nacional.")
     if cert.holder_doc and len(cert.holder_doc) == 14 and cert.holder_doc[:8] != company.cnpj[:8]:
         raise DomainError("O Ambiente Nacional da NFS-e só aceita o certificado da própria empresa (mesma raiz de CNPJ). "
@@ -356,3 +385,55 @@ def monthly_revenue(db: Session, company: Company, first: date, last: date) -> d
         k = d.competencia.replace(day=1)
         out[k] = out.get(k, Decimal("0")) + d.valor_servicos
     return out
+
+
+# ------------------------------------------------------------------ DANFSe (PDF oficial)
+
+def _environment_of(xml: str, default: int) -> int:
+    try:
+        amb = _txt(etree.fromstring(xml.encode("utf-8"), parser=PARSER), "tpAmb")
+    except etree.XMLSyntaxError:
+        amb = None
+    return int(amb) if amb in ("1", "2") else default
+
+
+def danfse_pdf(db: Session, company: Company, user: User | None, doc: NfseDocument) -> tuple[bytes, str]:
+    """PDF da nota: o DANFSe oficial do Ambiente Nacional; se o serviço falhar, o gerado pelo sistema a partir do XML
+    autorizado. Devolve (pdf, origem), com origem OFICIAL ou SISTEMA."""
+    from app.services import danfse as local
+    try:
+        return danfse(db, company, user, doc), "OFICIAL"
+    except DomainError as ex:  # serviço fora do ar, nota não encontrada lá ou sem certificado: usa o XML autorizado
+        pdf = local.render(doc.xml, doc.situacao)
+        audit(db, user, "nfse.danfse_local", "nfse_document", doc.id, company_id=company.id,
+              after={"motivo": ex.message[:300]})
+        return pdf, "SISTEMA"
+
+
+def danfse(db: Session, company: Company, user: User | None, doc: NfseDocument) -> bytes:
+    """Baixa do Ambiente Nacional o DANFSe (PDF oficial) da nota, com o certificado da empresa: GET {ADN}/danfse/{chave}."""
+    s = sync_for(db, company)
+    cert = _certificate(db, company, s)
+    signer = certs.signer_for(cert)
+    ca = get_settings().nfse_ca_bundle or get_settings().esocial_ca_bundle or None
+    url = f"{BASES[_environment_of(doc.xml, s.environment)]}/danfse/{doc.chave}"
+    try:
+        res = signer.get_binary(url, ca)
+    except Exception as ex:  # rede, TLS, Windows
+        motivo = ex.message if isinstance(ex, DomainError) else f"{type(ex).__name__}: {str(ex)[:200]}"
+        raise DomainError(f"Não foi possível baixar o PDF no Ambiente Nacional ({motivo}).", status_code=503) from None
+    certs.log_use(db, cert, user, "consulta", f"DANFSe {doc.chave}: HTTP {res.status}", company_id=company.id,
+                  success=res.status == 200)
+    if res.status == 200 and res.content[:5] == b"%PDF-":
+        return res.content
+    detalhe = ""
+    try:
+        detalhe = _errors(json.loads(res.content.decode("utf-8", "replace") or "{}"))
+    except ValueError:
+        detalhe = re.sub(r"<[^>]+>", " ", res.content[:300].decode("utf-8", "replace"))
+        detalhe = " ".join(detalhe.split())[:200]
+    if res.status == 404:
+        raise DomainError("O Ambiente Nacional não encontrou o PDF desta nota" + (f": {detalhe}" if detalhe else ".")
+                          , status_code=404)
+    raise DomainError(f"O Ambiente Nacional não devolveu o PDF (HTTP {res.status}){': ' + detalhe if detalhe else ''}.",
+                      status_code=502)

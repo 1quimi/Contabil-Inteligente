@@ -9,6 +9,7 @@ transmitido (para o sistema não gerá-lo de novo). Folhas enviadas (S-1200/S-12
 from __future__ import annotations
 
 import io
+import re
 import threading
 import zipfile
 from collections import defaultdict
@@ -23,6 +24,7 @@ from app.esocial import download as D
 from app.esocial import eventos as E
 from app.esocial.rubricas import ID_TABELA, RUBRICAS
 from app.models import (
+    BankTransaction,
     Certificate,
     CertificateUse,
     Company,
@@ -36,6 +38,7 @@ from app.models import (
     ESocialEvent,
     ESocialImportJob,
     ESocialStatus,
+    Party,
     PayrollSettings,
     User,
     WorkerKind,
@@ -48,7 +51,6 @@ from app.services.employees import add_event
 
 ORDEM = ["S-1000", "S-1005", "S-1020", "S-1010", "S-2200", "S-2300", "S-2206", "S-2230", "S-2299", "S-2399", "S-1200", "S-1210",
          "S-1299"]
-TABELAS = ("S-1000", "S-1005", "S-1010", "S-1020")
 PERIODICOS = ("S-1200", "S-1210")
 SUCESSO = {"200", "201", "202"}
 DEP = {"01": DependentRelation.CONJUGE, "02": DependentRelation.COMPANHEIRO, "03": DependentRelation.FILHO,
@@ -152,7 +154,6 @@ def read_files(db: Session, company: Company, user: User, files: list[tuple[str,
 # Por isso a busca é feita em etapas: usa os acessos do dia, pausa e continua sozinha no próximo dia permitido.
 
 BRT = timezone(timedelta(hours=-3))  # horário de Brasília (sem horário de verão desde 2019)
-JANELA_ANO, JANELA_MES = "ano", "mes"
 ULTIMO_DIA_BLOQUEADO = 7
 
 
@@ -286,7 +287,8 @@ def _months(ini: str, fim: str) -> list[str]:
 def _cpfs_from_downloads(db: Session, company_id: int) -> set[str]:
     out = set()
     for xml in db.scalars(select(ESocialDownload.xml).where(ESocialDownload.company_id == company_id,
-                                                            ESocialDownload.event_type.in_(["S-1200", "S-1210", "S-2200"]))):
+                                                            ESocialDownload.event_type.in_(
+                                                                ["S-1200", "S-1210", "S-2200", "S-2206", "S-2300"]))):
         try:
             cpf = D.read_event(xml).get("cpf")
         except Exception:  # noqa: BLE001
@@ -296,52 +298,101 @@ def _cpfs_from_downloads(db: Session, company_id: int) -> set[str]:
     return out
 
 
+def known_cpfs(db: Session, company: Company, extra: list[str] | None = None) -> set[str]:
+    """CPFs que a busca consulta sem perguntar: os informados, os funcionários cadastrados e os de eventos já baixados."""
+    cpfs = {c for c in (extra or []) if valid_cpf(c)}
+    cpfs |= {e.cpf for e in db.scalars(select(Employee).where(Employee.company_id == company.id)) if e.cpf}
+    cpfs |= _cpfs_from_downloads(db, company.id)
+    return cpfs
+
+
+_CPF_IN_TEXT = re.compile(r"([A-ZÀ-Ý][A-ZÀ-Ý .'&-]{2,80}?)\s*-\s*(\d{3}\.\d{3}\.\d{3}-\d{2})", re.IGNORECASE)
+
+
+def cpf_suggestions(db: Session, company: Company) -> list[dict]:
+    """CPFs que o sistema já conhece e que podem ser de sócios ou funcionários, para o usuário escolher quais consultar
+    (cada CPF consultado gasta acessos do dia, então nada entra sem ser marcado)."""
+    known = known_cpfs(db, company)
+    found: dict[str, dict] = {}
+
+    def add(cpf, nome, origem, pagos=0):
+        cpf = only_digits(cpf or "")
+        if len(cpf) != 11 or not valid_cpf(cpf) or cpf in known:
+            return
+        it = found.setdefault(cpf, {"cpf": cpf, "nome": (nome or "").strip()[:120] or None, "origens": [], "pagamentos": 0,
+                                    "ocorrencias": 0})
+        if origem not in it["origens"]:
+            it["origens"].append(origem)
+        it["nome"] = it["nome"] or ((nome or "").strip()[:120] or None)
+        it["pagamentos"] += pagos
+        it["ocorrencias"] += 1
+
+    if company.responsavel_cpf:
+        add(company.responsavel_cpf, company.responsavel_nome, "responsável pela empresa")
+    for doc, nome in db.execute(select(Party.document, Party.name).where(Party.company_id == company.id,
+                                                                       func.length(Party.document) == 11)):
+        add(doc, nome, "clientes e fornecedores")
+    for desc, amount in db.execute(select(BankTransaction.description, BankTransaction.amount).where(
+            BankTransaction.company_id == company.id, BankTransaction.description.op("~")(r"\d{3}\.\d{3}\.\d{3}-\d{2}"))):
+        for nome, cpf in _CPF_IN_TEXT.findall(desc or ""):
+            nome = nome.split(" - ")[-1]  # "Transf Pix enviada - FULANO" -> "FULANO"
+            add(cpf, nome, "extrato bancário", 1 if amount < 0 else 0)
+    out = sorted(found.values(), key=lambda x: (-x["pagamentos"], -x["ocorrencias"], x["nome"] or ""))
+    return out[:30]
+
+
+def _windows(p: dict) -> list[str]:
+    """Meses (data de recebimento no eSocial) consultados, do mais recente para o mais antigo. O eSocial aceita no máximo
+    31 dias por consulta (código 410); começar pelos recentes faz a última folha de cada um chegar já no primeiro dia.
+    A folha de um mês é enviada até o dia 15 do mês seguinte, por isso o mês depois do "até" também entra."""
+    now = _brt_now() - timedelta(hours=1, minutes=5)
+    y, m = map(int, p["fim"].split("-"))
+    last = min(f"{y + (m == 12):04d}-{m % 12 + 1:02d}", now.strftime("%Y-%m"))
+    return list(reversed(_months(p["inicio"], last))) if p["inicio"] <= last else []
+
+
 def _plan(db: Session, company: Company, p: dict) -> list[dict]:
-    """Fila de consultas. Os eventos periódicos (S-1200/S-1210) vêm pela consulta por trabalhador (manual, seção 7.7.11)."""
+    """Fila de consultas, uma por acesso ao eSocial.
+    - Tabelas: só o S-1000. S-1005, S-1010 e S-1020 o eSocial só aceita com a chave de cada item (código da rubrica,
+      da lotação...), que o sistema não conhece; sem ela responde 402 e o acesso do dia se perde. Esses vêm pelos arquivos
+      XML do sistema anterior. Se o S-1000 já foi baixado, não é consultado de novo.
+    - Trabalhadores: o eSocial só lista eventos de trabalhador pelo CPF (a consulta do empregador recusa S-1200/S-1210).
+      Uma consulta por CPF e por mês, dos meses recentes para os antigos."""
     steps: list[dict] = []
-    if p.get("tabelas"):
-        steps += [{"t": "tabela", "tp": tp} for tp in TABELAS]
+    if p.get("tabelas") and not db.scalar(select(ESocialDownload.id).where(
+            ESocialDownload.company_id == company.id, ESocialDownload.event_type == "S-1000").limit(1)):
+        steps.append({"t": "tabela", "tp": "S-1000"})
     if p.get("trabalhadores") or p.get("periodicos"):
-        cpfs = set(p.get("cpfs") or [])
-        cpfs |= {e.cpf for e in db.scalars(select(Employee).where(Employee.company_id == company.id))}
-        cpfs |= _cpfs_from_downloads(db, company.id)
-        if not cpfs:
-            # O eSocial só lista eventos de trabalhador por CPF. Sem nenhum CPF conhecido, tenta descobrir os trabalhadores
-            # pelas remunerações (S-1200) do último mês fechado do período; os CPFs encontrados entram na fila.
-            ultimo = min(p["fim"], (_brt_now().replace(day=1) - timedelta(days=1)).strftime("%Y-%m"))
-            steps += [{"t": "descobrir", "per": max(ultimo, p["inicio"])}, {"t": "cpfs", "ini": f"{p['inicio']}-01"}]
-        steps += _worker_steps(sorted(cpfs), f"{p['inicio']}-01")
+        cpfs = sorted(known_cpfs(db, company, p.get("cpfs")))
+        months = _windows(p)
+        for mes in months:
+            steps += [{"t": "trab", "cpf": cpf, "n": n, "de": len(cpfs), "mes": mes} for n, cpf in enumerate(cpfs, 1)]
     return steps
-
-
-def _worker_steps(cpfs: list[str], ini: str) -> list[dict]:
-    return [{"t": "trab", "cpf": cpf, "n": n, "de": len(cpfs), "ini": ini, "janela": JANELA_ANO} for n, cpf in enumerate(cpfs, 1)]
 
 
 def _month_end(d: date) -> date:
     return date(d.year + (d.month == 12), d.month % 12 + 1, 1) - timedelta(days=1)
 
 
+def _migrate_queue(fila: list[dict], p: dict) -> list[dict]:
+    """Buscas pausadas antes desta versão: tira as consultas que o eSocial sempre recusa e passa os trabalhadores para
+    consultas mensais."""
+    out = []
+    for st in fila:
+        if st["t"] == "tabela" and st["tp"] != "S-1000" or st["t"] in ("descobrir", "cpfs"):
+            continue
+        if st["t"] == "trab" and "mes" not in st:
+            for mes in _windows({**p, "inicio": max(p["inicio"], st["ini"][:7])}):
+                out.append({"t": "trab", "cpf": st["cpf"], "n": st["n"], "de": st["de"], "mes": mes})
+            continue
+        out.append(st)
+    trab = [x for x in out if x["t"] == "trab"]
+    rest = [x for x in out if x["t"] != "trab"]
+    return rest + sorted(trab, key=lambda x: x["mes"], reverse=True)
+
+
 def _run_step(f: Fetcher, step: dict, fim_param: str, pending: dict) -> bool:
     """Executa uma consulta (uma página). Devolve True quando a etapa terminou."""
-    if step["t"] == "cpfs":  # depois da descoberta: consulta cada trabalhador encontrado
-        cpfs = sorted(_cpfs_from_downloads(f.db, f.company.id))
-        if cpfs:
-            f.log(f"{len(cpfs)} trabalhador(es) encontrados. Consultando os eventos de cada um.")
-            f.job.counts = {**(f.job.counts or {}), "novas_etapas": _worker_steps(cpfs, step["ini"])}
-        else:
-            f.log("Nenhum trabalhador encontrado sem CPF. O eSocial só lista admissões, folhas e pagamentos pelo CPF: "
-                  "informe os CPFs na busca ou importe os arquivos XML do sistema anterior.")
-        return True
-    if step["t"] == "descobrir":
-        f.log(f"Procurando os trabalhadores pelas remunerações (S-1200) de {step['per']}...", "Procurando trabalhadores")
-        res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosEmpregador",
-                                             D.consulta_empregador(f.emp, "S-1200", step["per"]), "identificadores"))
-        if f.check(res, f"S-1200 {step['per']}"):
-            for e in res["eventos"]:
-                if e["id"]:
-                    pending[e["id"]] = e["recibo"]
-        return True
     if step["t"] == "tabela":
         f.log(f"Consultando a tabela {step['tp']}...", f"Consultando tabelas ({step['tp']})")
         start = datetime.fromisoformat(step["cursor"]) if step.get("cursor") else None
@@ -351,43 +402,31 @@ def _run_step(f: Fetcher, step: dict, fim_param: str, pending: dict) -> bool:
                                              "identificadores"))
         what = f"Tabela {step['tp']}"
     else:
-        a = date.fromisoformat(step["ini"])
-        y1, m1 = map(int, fim_param.split("-"))
-        limit = _brt_now() - timedelta(hours=1, minutes=5)
-        last = min(_month_end(date(y1, m1, 1)), limit.date())
-        if a > last:
+        y, m = map(int, step["mes"].split("-"))
+        limit = (_brt_now() - timedelta(hours=1, minutes=5)).replace(tzinfo=None, microsecond=0)
+        a = datetime(y, m, 1)
+        if a > limit:
             return True
-        b = min(date(a.year, 12, 31) if step["janela"] == JANELA_ANO else _month_end(a), last)
-        end = datetime(b.year, b.month, b.day, 23, 59, 59)
-        end = min(end, limit.replace(tzinfo=None, microsecond=0))
-        start = datetime.fromisoformat(step["cursor"]) if step.get("cursor") else datetime(a.year, a.month, a.day)
-        f.log(f"Consultando eventos do trabalhador {step['n']} de {step['de']} ({a:%m/%Y} a {b:%m/%Y})...",
-              f"Consultando trabalhadores ({step['n']}/{step['de']})")
-        try:
-            res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosTrabalhador",
-                                                 D.consulta_trabalhador(f.emp, step["cpf"], start, end), "identificadores"))
-            ok = f.check(res, f"Trabalhador {step['n']}")
-        except WindowTooLong:
-            step["janela"] = JANELA_MES
-            step.pop("cursor", None)
-            f.log("O eSocial pediu períodos menores: a consulta deste trabalhador segue mês a mês.")
-            return False
-        for e in res["eventos"] if ok else []:
-            if e["id"]:
-                pending[e["id"]] = e["recibo"]
-        if ok and res["ultimo"] and res["total"] > len(res["eventos"]):
-            step["cursor"] = res["ultimo"][:19]  # há mais de 50: próxima página a partir do último devolvido
-            return False
-        step.pop("cursor", None)
-        step["ini"] = (b + timedelta(days=1)).isoformat()
-        return step["ini"] > last.isoformat()
-    ok = f.check(res, what)
+        end = min(datetime.combine(_month_end(a.date()), datetime.max.time()).replace(microsecond=0), limit)
+        start = datetime.fromisoformat(step["cursor"]) if step.get("cursor") else a
+        f.log(f"Consultando os eventos do trabalhador {step['n']} de {step['de']} recebidos em {m:02d}/{y}...",
+              f"Consultando trabalhadores ({step['n']}/{step['de']}, {m:02d}/{y})")
+        res = D.parse_identificadores(f.call("ConsultarIdentificadoresEventosTrabalhador",
+                                             D.consulta_trabalhador(f.emp, step["cpf"], start, end), "identificadores"))
+        what = f"Trabalhador {step['n']} ({m:02d}/{y})"
+    try:
+        ok = f.check(res, what)
+    except WindowTooLong as ex:  # não deveria acontecer com janelas de um mês
+        f.log(f"{what}: {ex}")
+        return True
     for e in res["eventos"] if ok else []:
         if e["id"]:
             pending[e["id"]] = e["recibo"]
     if ok and res["ultimo"] and res["total"] > len(res["eventos"]):
-        step["cursor"] = res["ultimo"][:19]
-        return False
+        nxt = res["ultimo"][:19]
+        if nxt != step.get("cursor"):  # há mais de 50: próxima página a partir do último devolvido
+            step["cursor"] = nxt
+            return False
     return True
 
 
@@ -428,6 +467,8 @@ def run_job(job_id: int) -> None:
         st = dict(job.counts or {})
         if "fila" not in st:
             st["fila"], st["pendentes"] = _plan(db, company, p), {}
+        else:
+            st["fila"] = _migrate_queue(st["fila"], p)
         job.status, job.counts = "RODANDO", st
         db.commit()
         fila: list[dict] = st["fila"]
@@ -440,17 +481,17 @@ def run_job(job_id: int) -> None:
         try:
             f = Fetcher(db, company, user, p["ambiente"], job)
             while fila or pending:
-                if pending and (len(pending) >= D.MAX_IDS_DOWNLOAD or not fila or fila[0]["t"] == "cpfs"):
+                # Baixa o que foi encontrado antes de o acesso do dia acabar: assim o que já apareceu pode ser importado hoje.
+                last_call = f.limit - calls_today(db, company.id) <= 1
+                if pending and (len(pending) >= D.MAX_IDS_DOWNLOAD or not fila or last_call):
                     _download(f, pending)
                 elif fila and _run_step(f, fila[0], p["fim"], pending):
                     fila.pop(0)
-                    novas = (job.counts or {}).get("novas_etapas")
-                    if novas:
-                        fila.extend(novas)
-                        job.counts = {k: v for k, v in job.counts.items() if k != "novas_etapas"}
                 save()
             job.status = "CONCLUIDA"
             job.progress = f"Concluída. {(job.counts or {}).get('baixados', 0)} evento(s) baixado(s) no total."
+            if not (job.counts or {}).get("baixados") and (p.get("trabalhadores") or p.get("periodicos")):
+                job.progress += " Nenhum evento de trabalhador encontrado para os CPFs e meses consultados."
             job.counts = {k: v for k, v in (job.counts or {}).items() if k not in ("fila", "pendentes", "retomar_em")}
             job.finished_at = _now()
         except Pause as ex:
@@ -497,6 +538,9 @@ def start_job(db: Session, company: Company, user: User, params: dict) -> ESocia
     if cert is None:
         raise DomainError("Escolha o certificado digital na configuração do eSocial antes de buscar.")
     certs.signer_for(cert)  # valida certificado ativo e dentro da validade antes de começar
+    if (params.get("trabalhadores") or params.get("periodicos")) and not known_cpfs(db, company, params.get("cpfs")):
+        raise DomainError("O eSocial só entrega os eventos de sócios e funcionários consultando pelo CPF, e o sistema ainda "
+                          "não conhece nenhum. Marque ou informe os CPFs de quem recebe pró-labore ou salário na empresa.")
     job = ESocialImportJob(company_id=company.id, status="RODANDO", params=params, progress="Iniciando...", log=[], counts={},
                            created_by=user.id)
     db.add(job)
@@ -690,7 +734,8 @@ def _apply_tsv(db, company, user, dl, info) -> str:
                        admission_date=info["inicio"], contract_type=ContractType.NAO_SE_APLICA,
                        job_title=(info.get("cargo") or SOCIO_CATEGS[categ])[:120], cbo=only_digits(info.get("cbo"))[:6] or None,
                        salary=sal, weekly_hours=Decimal("44"), status=EmployeeStatus.ATIVO,
-                       esocial={**_esocial_fields(info), "cod_categ": categ},
+                       esocial={**_esocial_fields(info), "cod_categ": categ,
+                                **({"tsv_matricula": info["matricula"]} if info.get("matricula") else {})},
                        notes=f"Importado do eSocial (S-2300, recibo {dl.receipt or 'não informado'})."
                              + ("" if sal > 0 else " Pró-labore preenchido pela folha importada, se houver: confira."))
         db.add(emp)
@@ -703,7 +748,8 @@ def _apply_tsv(db, company, user, dl, info) -> str:
             emp.admission_date = info["inicio"]  # a data do S-2300 substitui a estimada pela primeira folha
         if not emp.birth_date and info.get("nascimento"):
             emp.birth_date = info["nascimento"]
-        emp.esocial = {**_esocial_fields(info), "cod_categ": categ, **(emp.esocial or {})}
+        emp.esocial = {**_esocial_fields(info), "cod_categ": categ, **(emp.esocial or {}),
+                       **({"tsv_matricula": info["matricula"]} if info.get("matricula") else {})}
         msg = f"Sócio/diretor {emp.name} já existia: dados do eSocial completados."
     dl.employee_id = emp.id
     link_worker(db, company, emp)
@@ -917,7 +963,8 @@ def payroll_history(db: Session, company: Company, period: str | None) -> dict:
         w = workers.setdefault(key, {"nome": emp.name if emp else (info.get("nome") or "Trabalhador sem cadastro no sistema"),
                                      "cpf": (key[:3] + ".***.***-" + key[-2:]) if len(key) == 11 else None,
                                      "funcionario_id": emp.id if emp else None, "demonstrativos": [], "pagamentos": [],
-                                     "proventos": Decimal("0"), "descontos": Decimal("0")})
+                                     "proventos": Decimal("0"), "descontos": Decimal("0"),
+                                     "sem_classificacao": Decimal("0"), "categoria": None})
         if info["tipo"] == "S-1200":
             for dm in info.get("demonstrativos") or []:
                 itens = []
@@ -929,6 +976,9 @@ def payroll_history(db: Session, company: Company, period: str | None) -> dict:
                         w["proventos"] += v
                     elif tp == "2":
                         w["descontos"] += v
+                    elif tp is None:
+                        w["sem_classificacao"] += v
+                w["categoria"] = w["categoria"] or dm.get("categoria")
                 w["demonstrativos"].append({"id": dm.get("id"), "itens": itens, "recibo": r.receipt})
         else:
             w["pagamentos"] += [{**p, "liquido": D.dec(p.get("liquido"))} for p in info.get("pagamentos") or []]

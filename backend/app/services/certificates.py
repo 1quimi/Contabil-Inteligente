@@ -28,9 +28,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Certificate, CertificateUse, CertSource, User
+from app.models import Certificate, CertificateUse, CertSource, Company, User
 from app.services.common import DomainError
 
 PS_SCRIPT = Path(__file__).resolve().parent.parent / "esocial" / "certificado_windows.ps1"
@@ -129,6 +130,44 @@ def log_use(db: Session, c: Certificate, user: User | None, action: str, detail:
 
 # ------------------------------------------------------------------ Windows (CurrentUser\My)
 
+def owner_company(db: Session, office_id: int, holder: str | None, requested: Company | None) -> Company | None:
+    """Empresa dona do certificado: a do CNPJ do titular, se for uma empresa do escritório (mesmo CNPJ ou, na falta, mesma
+    raiz); senão a escolhida na tela. Evita que o e-CNPJ de uma empresa fique preso à que estava selecionada ao cadastrar."""
+    if not holder or len(holder) != 14:
+        return requested
+    comps = list(db.scalars(select(Company).where(Company.office_id == office_id, Company.cnpj.like(holder[:8] + "%"))))
+    exact = next((c for c in comps if c.cnpj == holder), None)
+    if exact:
+        return exact
+    if requested is not None and requested.cnpj[:8] == holder[:8]:
+        return requested
+    return comps[0] if len(comps) == 1 else requested
+
+
+def usable_by(c: Certificate | None, company: Company) -> bool:
+    """O certificado pode assinar/consultar por esta empresa: do escritório (procurador), da própria empresa ou um e-CNPJ
+    com a mesma raiz de CNPJ dela."""
+    if c is None or c.office_id != company.office_id or not c.active:
+        return False
+    return c.company_id in (None, company.id) or bool(c.holder_doc and len(c.holder_doc) == 14
+                                                     and c.holder_doc[:8] == company.cnpj[:8])
+
+
+def usable_list(db: Session, company: Company) -> list[Certificate]:
+    rows = db.scalars(select(Certificate).where(Certificate.office_id == company.office_id, Certificate.active.is_(True))
+                      .order_by(Certificate.not_after.desc()))
+    return [c for c in rows if usable_by(c, company)]
+
+
+def own_certificate(db: Session, company: Company) -> Certificate | None:
+    """e-CNPJ válido da própria empresa (mesma raiz de CNPJ), usado quando nenhum foi escolhido."""
+    now = datetime.now(timezone.utc)
+    for c in usable_list(db, company):
+        if c.holder_doc and len(c.holder_doc) == 14 and c.holder_doc[:8] == company.cnpj[:8] and c.not_after > now:
+            return c
+    return None
+
+
 def windows_available() -> bool:
     return os.name == "nt" and shutil.which("powershell") is not None
 
@@ -177,12 +216,21 @@ class HttpResult:
     body: str
 
 
+@dataclass
+class BinaryResult:
+    status: int
+    content: bytes
+    content_type: str
+
+
 class Signer:
     """Interface comum: assina XML de evento e faz POST com TLS mútuo."""
 
     certificate: Certificate
 
-    def sign(self, xml: bytes) -> bytes:  # pragma: no cover - interface
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:  # pragma: no cover - interface
+        """XMLDSig envelopada. Sem ref_id assina o documento todo (URI=""), como o eSocial; com ref_id assina o elemento
+        com esse Id (URI="#Id"), como a DPS e o pedido de evento da NFS-e nacional. A assinatura fica no elemento raiz."""
         raise NotImplementedError
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
@@ -192,13 +240,18 @@ class Signer:
         """GET com TLS mútuo (APIs REST, como a distribuição de NFS-e do Ambiente Nacional)."""
         raise NotImplementedError
 
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf",
+                   timeout: int = 120) -> BinaryResult:  # pragma: no cover
+        """GET com TLS mútuo que devolve bytes (por exemplo, o PDF do DANFSe)."""
+        raise NotImplementedError
+
 
 class PfxSigner(Signer):
     def __init__(self, certificate: Certificate):
         self.certificate = certificate
         self.key, self.cert, self.chain = load_pfx(base64.b64decode(certificate.pfx), certificate.password or "")
 
-    def sign(self, xml: bytes) -> bytes:
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:
         from lxml import etree
         from signxml import XMLSigner, methods, namespaces
 
@@ -206,7 +259,8 @@ class PfxSigner(Signer):
         signer = XMLSigner(method=methods.enveloped, signature_algorithm="rsa-sha256", digest_algorithm="sha256",
                            c14n_algorithm=C14N)
         signer.namespaces = {None: namespaces.ds}
-        signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False)
+        extra = {"reference_uri": f"#{ref_id}", "id_attribute": "Id"} if ref_id else {}
+        signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False, **extra)
         return etree.tostring(signed, encoding="UTF-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
@@ -222,6 +276,13 @@ class PfxSigner(Signer):
         with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
             r = client.get(url, headers={"Accept": "application/json"})
         return HttpResult(r.status_code, r.text)
+
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf", timeout: int = 120) -> BinaryResult:
+        import httpx
+
+        with httpx.Client(verify=self._tls(ca_bundle), timeout=timeout) as client:
+            r = client.get(url, headers={"Accept": accept})
+        return BinaryResult(r.status_code, r.content, r.headers.get("content-type", ""))
 
     def _tls(self, ca_bundle: str | None) -> ssl.SSLContext:
         ctx = ssl.create_default_context(cafile=ca_bundle) if ca_bundle else ssl.create_default_context()
@@ -243,18 +304,25 @@ class WindowsSigner(Signer):
     def __init__(self, certificate: Certificate):
         self.certificate = certificate
 
-    def sign(self, xml: bytes) -> bytes:
-        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8")})
+    def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:
+        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8"),
+                                      "referencia": ref_id or ""})
         return res["xml"].encode("utf-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         res = _powershell("enviar", {"impressao": self.certificate.thumbprint, "url": url, "corpo": body.decode("utf-8"),
-                                     "soapAction": headers.get("SOAPAction", ""), "timeoutMs": timeout * 1000}, timeout + 30)
+                                     "soapAction": headers.get("SOAPAction", ""), "contentType": headers.get("Content-Type", ""),
+                                     "timeoutMs": timeout * 1000}, timeout + 30)
         return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
 
     def get(self, url: str, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         res = _powershell("obter", {"impressao": self.certificate.thumbprint, "url": url, "timeoutMs": timeout * 1000}, timeout + 30)
         return HttpResult(int(res.get("status") or 0), res.get("corpo") or "")
+
+    def get_binary(self, url: str, ca_bundle: str | None, accept: str = "application/pdf", timeout: int = 120) -> BinaryResult:
+        res = _powershell("obter", {"impressao": self.certificate.thumbprint, "url": url, "timeoutMs": timeout * 1000,
+                                    "accept": accept, "binario": True}, timeout + 30)
+        return BinaryResult(int(res.get("status") or 0), base64.b64decode(res.get("corpoB64") or ""), res.get("tipo") or "")
 
 
 def signer_for(c: Certificate) -> Signer:

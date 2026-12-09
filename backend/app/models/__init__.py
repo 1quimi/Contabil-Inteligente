@@ -67,8 +67,9 @@ from app.models.esocial import (  # noqa: F401
     ESocialEvent,
     ESocialImportJob,
     ESocialStatus,
+    SstRecord,
 )
-from app.models.fiscal import FatorRMonth, NfseDocument, NfseSync  # noqa: F401
+from app.models.fiscal import FatorRMonth, NfseDocument, NfseEmission, NfseEmitConfig, NfseSync  # noqa: F401
 from app.models.security import (  # noqa: F401
     AiAction,
     AiConversation,

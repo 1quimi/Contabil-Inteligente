@@ -2,7 +2,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -36,6 +36,11 @@ class NfseDocument(Base):
     situacao: Mapped[str] = mapped_column(String(12), default="NORMAL")  # NORMAL, CANCELADA, SUBSTITUIDA
     eventos: Mapped[list] = mapped_column(JSONType, default=list)
     xml: Mapped[str] = mapped_column(Text)
+    # Contabilização: PENDENTE, LANCADA, ERRO, ESTORNADA, ATENCAO (cancelada com baixa), NAO_SE_APLICA, IGNORADA
+    contab_status: Mapped[str] = mapped_column(String(14), default="PENDENTE", server_default="PENDENTE")
+    contab_message: Mapped[str | None] = mapped_column(String(500))
+    entry_id: Mapped[int | None] = mapped_column(ForeignKey("journal_entries.id"))
+    title_id: Mapped[int | None] = mapped_column(ForeignKey("titles.id"))
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -68,4 +73,55 @@ class FatorRMonth(Base):
     revenue: Mapped[Decimal | None] = mapped_column(Money)  # receita bruta (substitui a apurada)
     note: Mapped[str | None] = mapped_column(String(300))
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class NfseEmitConfig(Base):
+    """Emissão de NFS-e pela API do Sistema Nacional (SEFIN Nacional): dados do prestador e padrões do serviço."""
+
+    __tablename__ = "nfse_emit_configs"
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), primary_key=True)
+    environment: Mapped[int] = mapped_column(Integer, default=2)  # 1 produção, 2 produção restrita
+    certificate_id: Mapped[int | None] = mapped_column(ForeignKey("certificates.id"))
+    versao: Mapped[str] = mapped_column(String(4), default="1.01")
+    serie: Mapped[str] = mapped_column(String(5), default="1")
+    next_number: Mapped[int] = mapped_column(BigInteger, default=1)
+    op_simp_nac: Mapped[str | None] = mapped_column(String(1))  # 1 não optante, 2 MEI, 3 ME/EPP
+    reg_ap_trib_sn: Mapped[str | None] = mapped_column(String(1))
+    reg_esp_trib: Mapped[str] = mapped_column(String(1), default="0")
+    c_trib_nac: Mapped[str | None] = mapped_column(String(6))  # código de tributação nacional padrão
+    c_trib_mun: Mapped[str | None] = mapped_column(String(3))
+    c_nbs: Mapped[str | None] = mapped_column(String(9))
+    descricao: Mapped[str | None] = mapped_column(String(2000))  # descrição padrão do serviço
+    aliquota: Mapped[Decimal | None] = mapped_column(Numeric(5, 2))  # alíquota do ISSQN (quando o município exige)
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+
+
+class NfseEmission(Base):
+    """DPS transmitida à SEFIN Nacional e o resultado (NFS-e autorizada, rejeição ou falha de comunicação)."""
+
+    __tablename__ = "nfse_emissions"
+    __table_args__ = (UniqueConstraint("company_id", "environment", "serie", "numero"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    environment: Mapped[int] = mapped_column(Integer)
+    certificate_id: Mapped[int | None] = mapped_column(ForeignKey("certificates.id"))
+    serie: Mapped[str] = mapped_column(String(5))
+    numero: Mapped[int] = mapped_column(BigInteger)
+    dps_id: Mapped[str] = mapped_column(String(45), unique=True)
+    status: Mapped[str] = mapped_column(String(12))  # AUTORIZADA, REJEITADA, ERRO (sem resposta), CANCELADA
+    competencia: Mapped[date] = mapped_column(Date)
+    valor: Mapped[Decimal] = mapped_column(Money)
+    tomador_doc: Mapped[str | None] = mapped_column(String(14))
+    tomador_nome: Mapped[str | None] = mapped_column(String(300))
+    descricao: Mapped[str] = mapped_column(String(2000))
+    dps_xml: Mapped[str] = mapped_column(Text)
+    chave: Mapped[str | None] = mapped_column(String(50))
+    nfse_document_id: Mapped[int | None] = mapped_column(ForeignKey("nfse_documents.id"))
+    messages: Mapped[list] = mapped_column(JSONType, default=list)  # erros e alertas devolvidos
+    response: Mapped[str | None] = mapped_column(Text)
+    cancel_xml: Mapped[str | None] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

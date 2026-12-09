@@ -91,6 +91,7 @@ class FakeESocial:
         self.events = events
         self.info = {i: D.read_event(x) for i, x in events.items()}
         self.calls = []
+        self.windows = []
 
     def ids_resp(self, ids):
         body = "".join(f"<identificadorEvt><id>{i}</id><nrRec>1.1.{n:019d}</nrRec></identificadorEvt>" for n, i in enumerate(ids, 1))
@@ -114,6 +115,7 @@ class FakeESocial:
             return HttpResult(200, self.ids_resp([i for i, x in self.info.items() if x["tipo"] == tp and x.get("periodo") == per]))
         if action == "ConsultarIdentificadoresEventosTrabalhador":
             cpf = re.search(r"<cpfTrab>(\d{11})</cpfTrab>", req).group(1)
+            self.windows.append(re.search(r"<dtIni>([\d-]{7})", req).group(1))
             # periódicos e não periódicos do trabalhador (manual, seção 7.7.11)
             return HttpResult(200, self.ids_resp([i for i, x in self.info.items() if x.get("cpf") == cpf]))
         if action == "SolicitarDownloadEventosPorId":
@@ -147,16 +149,30 @@ def test_fetch_from_esocial_and_import(admin, company, monkeypatch, clock):
     r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-03", "cpfs": ["123"]})
     assert r.status_code == 422  # CPF inválido
     r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-03"})
+    assert r.status_code == 422 and "CPF" in r.json()["detail"] and fake.calls == []  # sem CPF não gasta acesso à toa
+    # Sugestões: CPFs que o sistema já conhece (aqui, de um cliente/fornecedor pessoa física)
+    admin.post(f"/api/companies/{b}/parties", json={"kind": "FORNECEDOR", "name": "Maria Souza", "document": "529.982.247-25"})
+    sug = admin.get(f"{base}/import/cpf-suggestions").json()
+    assert [x["cpf"] for x in sug["sugestoes"]] == ["52998224725"] and sug["automaticos"] == 0
+    r = admin.post(f"{base}/import/fetch", json={"inicio": "2025-12", "fim": "2026-03", "cpfs": ["52998224725"]})
     assert r.status_code == 202, r.text
     job = r.json()
     assert job["situacao"] == "CONCLUIDA", job
-    # Sem nenhum CPF cadastrado, os trabalhadores são descobertos pelas remunerações do último mês e consultados um a um;
-    # tudo dentro dos 10 acessos diários do eSocial.
-    assert fake.calls[4] == "ConsultarIdentificadoresEventosEmpregador" and len(fake.calls) <= 10
-    assert "SolicitarDownloadEventosPorId" in fake.calls and "ConsultarIdentificadoresEventosTrabalhador" in fake.calls
+    # Só o S-1000 nas tabelas (S-1005/S-1010/S-1020 o eSocial recusa sem a chave de cada item) e o trabalhador mês a mês,
+    # do mais recente para o mais antigo (até o mês seguinte ao "até", quando a folha de março é enviada).
+    assert fake.calls[0] == "ConsultarIdentificadoresEventosTabela" and fake.calls.count("ConsultarIdentificadoresEventosTabela") == 1
+    assert fake.windows == ["2026-04", "2026-03", "2026-02", "2026-01", "2025-12"] and len(fake.calls) <= 10
+    assert "SolicitarDownloadEventosPorId" in fake.calls
+    tabelas = {i: x.replace("<tpAmb>2</tpAmb>", "<tpAmb>1</tpAmb>") for i, x in source.items()
+               if D.read_event(x)["tipo"] in ("S-1005", "S-1010", "S-1020")}  # arquivos exportados da produção
     evs = admin.get(f"{base}/import/events").json()
-    assert evs["contagem"].get("BAIXADO") == len(source)
+    assert evs["contagem"].get("BAIXADO") == len(source) - len(tabelas)
     assert all("*****" in (e["resumo"].get("cpf") or "*****") for e in evs["eventos"])  # CPF mascarado no resumo
+    # Rubricas, estabelecimento e lotação: pelos arquivos XML do sistema anterior
+    r = admin.post(f"{base}/import/files", files=[("files", (f"{i}.xml", (
+        f"<arquivo><evt>{x}</evt><retornoEvento><recibo><nrRecibo>1.3.{n:019d}</nrRecibo></recibo></retornoEvento></arquivo>").encode(),
+        "text/xml")) for n, (i, x) in enumerate(tabelas.items(), 1)])
+    assert r.json()["novos"] == len(tabelas), r.text
 
     r = admin.post(f"{base}/import/apply")
     assert r.status_code == 200, r.text
@@ -218,17 +234,18 @@ def test_days_1_to_7_pause_and_resume_automatically(admin, company, monkeypatch,
     fake = FakeESocial({})
     monkeypatch.setattr(certs.PfxSigner, "post", fake.post)
     clock.now = datetime(2026, 12, 1, 19, 0, tzinfo=imp.BRT)
-    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-01", "fim": "2026-11"}).json()
+    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-10", "fim": "2026-11"}).json()
     assert job["situacao"] == "PAUSADA" and "dias 1 e 7" in job["progresso"] and "08/12/2026" in job["progresso"]
     assert fake.calls == []  # nenhuma solicitação gasta nos dias bloqueados
-    r = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-01", "fim": "2026-11"})
+    r = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-10", "fim": "2026-11"})
     assert r.status_code == 409  # uma busca por vez
     assert imp.resume_due_jobs() == 0  # ainda não chegou a hora
     clock.now = datetime(2026, 12, 8, 9, 0, tzinfo=imp.BRT)
     assert imp.resume_due_jobs() == 1
     job = admin.get(f"/api/companies/{company}/esocial/import/jobs").json()["buscas"][0]
     assert job["situacao"] == "CONCLUIDA", job
-    assert fake.calls[:4] == ["ConsultarIdentificadoresEventosTabela"] * 4 and "ConsultarIdentificadoresEventosTrabalhador" in fake.calls
+    assert fake.calls == ["ConsultarIdentificadoresEventosTabela"] + ["ConsultarIdentificadoresEventosTrabalhador"] * 3
+    assert fake.windows == ["2026-12", "2026-11", "2026-10"]
 
 
 def test_daily_limit_pauses_until_next_day(admin, company, monkeypatch, clock):
@@ -236,13 +253,13 @@ def test_daily_limit_pauses_until_next_day(admin, company, monkeypatch, clock):
     fake = FakeESocial({})
     monkeypatch.setattr(certs.PfxSigner, "post", fake.post)
     monkeypatch.setattr(get_settings(), "esocial_download_daily_limit", 3)
-    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2025-01", "fim": "2026-11"}).json()
+    job = admin.post(f"/api/companies/{company}/esocial/import/fetch", json={"inicio": "2026-09", "fim": "2026-11"}).json()
     assert job["situacao"] == "PAUSADA" and "acessos do dia" in job["progresso"] and len(fake.calls) == 3
-    assert job["etapas_restantes"] == 2  # S-1020 e o trabalhador
+    assert job["etapas_restantes"] == 2 and fake.windows == ["2026-12", "2026-11"]  # S-1000 e os dois meses mais recentes
     clock.now += timedelta(days=1)
     imp.resume_due_jobs()
     job = admin.get(f"/api/companies/{company}/esocial/import/jobs").json()["buscas"][0]
-    assert job["situacao"] == "CONCLUIDA" and len(fake.calls) == 6  # S-1020 + trabalhador em 2025 e em 2026
+    assert job["situacao"] == "CONCLUIDA" and len(fake.calls) == 5 and fake.windows[2:] == ["2026-10", "2026-09"]
 
 
 def test_esocial_limit_answer_pauses_and_job_can_be_cancelled(admin, company, monkeypatch):
@@ -302,3 +319,33 @@ def test_other_employer_events_are_ignored(admin, company):
     ev = admin.get(f"/api/companies/{z}/esocial/import/events").json()["eventos"][0]
     assert ev["situacao"] == "IGNORADO" and "outro empregador" in ev["mensagem"]
     assert not admin.post(f"/api/companies/{z}/esocial/import/apply").json().get("importados")
+
+
+def test_recent_months_first_and_download_before_pausing(admin, company, monkeypatch, clock):
+    """Com poucos acessos no dia, o que já foi encontrado é baixado antes de pausar: os sócios e funcionários dos meses
+    recentes já podem ser importados no mesmo dia."""
+    source = _retarget(_source_events(admin, company), CNPJ_B)
+    b = create_company(admin, cnpj=CNPJ_B, razao_social="Empresa B Ltda")
+    data, _ = make_pfx(cnpj=CNPJ_B)
+    c = upload(admin, data, company_id=b)
+    admin.put(f"/api/companies/{b}", json={"razao_social": "Empresa B Ltda", "cnpj": CNPJ_B, "regime_tributario": "LUCRO_PRESUMIDO"})
+    _config(admin, b, cert_id=c["id"])
+    fake = FakeESocial(source)
+    monkeypatch.setattr(certs.PfxSigner, "post", fake.post)
+    monkeypatch.setattr(get_settings(), "esocial_download_daily_limit", 4)
+    base = f"/api/companies/{b}/esocial"
+    job = admin.post(f"{base}/import/fetch", json={"inicio": "2026-01", "fim": "2026-11", "cpfs": ["52998224725"]}).json()
+    assert job["situacao"] == "PAUSADA", job
+    assert fake.calls == ["ConsultarIdentificadoresEventosTabela", "ConsultarIdentificadoresEventosTrabalhador",
+                          "ConsultarIdentificadoresEventosTrabalhador", "SolicitarDownloadEventosPorId"]
+    assert fake.windows == ["2026-12", "2026-11"]
+    assert admin.post(f"{base}/import/apply").json()["importados"] > 0
+    assert [x["nome"] for x in admin.get(f"/api/companies/{b}/employees").json()] == ["Maria Souza"]
+
+
+def test_paused_search_from_old_version_drops_useless_queries(clock):
+    p = {"inicio": "2026-10", "fim": "2026-11"}
+    old = [{"t": "tabela", "tp": "S-1010"}, {"t": "tabela", "tp": "S-1020"}, {"t": "descobrir", "per": "2026-11"},
+           {"t": "cpfs", "ini": "2026-10-01"}, {"t": "trab", "cpf": "52998224725", "n": 1, "de": 1, "ini": "2026-10-01", "janela": "ano"}]
+    assert imp._migrate_queue(old, p) == [{"t": "trab", "cpf": "52998224725", "n": 1, "de": 1, "mes": m}
+                                          for m in ("2026-12", "2026-11", "2026-10")]

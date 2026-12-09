@@ -11,7 +11,26 @@ from app.services.common import DomainError, audit, money, only_digits, valid_cp
 
 EVENT_LABELS = {"ADMISSAO": "Admissão", "SALARIO": "Alteração salarial", "CARGO": "Alteração de cargo",
                 "AFASTAMENTO": "Afastamento", "RETORNO": "Retorno de afastamento", "DESLIGAMENTO": "Desligamento",
-                "REINTEGRACAO": "Reintegração", "CADASTRO": "Alteração cadastral"}
+                "REINTEGRACAO": "Reintegração", "CADASTRO": "Alteração cadastral",
+                "CADASTRAL": "Alteração de dados pessoais (eSocial S-2205)", "TERMINO": "Término (sócio/diretor)"}
+# Campos que o eSocial recebe no S-2205 (alteração de dados cadastrais)
+ESOCIAL_PERSONAL = {"name": "nome", "email": "e-mail"}
+
+
+def personal_change(db: Session, emp: Employee, fields: list[str], user: User | None) -> EmployeeEvent | None:
+    """Registra a alteração de dados pessoais para o S-2205 (o evento leva o cadastro como estiver ao ser gerado)."""
+    from app.models import ESocialEvent, ESocialStatus
+
+    if not fields:
+        return None
+    # Só interessa ao eSocial se a admissão (S-2200) ou o início (S-2300) já foi transmitido; antes disso o próprio
+    # evento inicial, gerado de novo, leva os dados atuais.
+    sent = db.scalar(select(ESocialEvent.id).where(
+        ESocialEvent.company_id == emp.company_id, ESocialEvent.reference.in_([f"S-2200:emp:{emp.id}", f"S-2300:emp:{emp.id}"]),
+        ESocialEvent.status.in_([ESocialStatus.ENVIADO, ESocialStatus.ACEITO])).limit(1))
+    if sent is None:
+        return None
+    return add_event(db, emp, date.today(), "CADASTRAL", "Dados pessoais alterados: " + ", ".join(sorted(set(fields))), {}, user)
 
 
 def add_event(db: Session, emp: Employee, d: date, kind: str, description: str, data: dict, user: User | None) -> EmployeeEvent:
@@ -89,6 +108,7 @@ def update_employee(db: Session, emp: Employee, user: User, data: dict) -> Emplo
             setattr(emp, k, v)
     if changed:
         add_event(db, emp, date.today(), "CADASTRO", "Alteração cadastral: " + ", ".join(sorted(changed)), {}, user)
+        personal_change(db, emp, [ESOCIAL_PERSONAL[k] for k in changed if k in ESOCIAL_PERSONAL], user)
         audit(db, user, "funcionario.editar", "employee", emp.id, company_id=emp.company_id, after={"campos": sorted(changed)})
     return emp
 

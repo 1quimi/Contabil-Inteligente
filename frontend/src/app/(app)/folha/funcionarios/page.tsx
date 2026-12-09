@@ -121,7 +121,7 @@ function EmployeeForm({ cid, emp, onClose, onDone }: { cid: number; emp?: any; o
 
 function EmployeeDetail({ cid, id, canEdit, onClose, onChanged }: { cid: number; id: number; canEdit: boolean; onClose: () => void; onChanged: (m: string) => void }) {
   const d = useData<any>(() => api(`/companies/${cid}/employees/${id}`), [cid, id]);
-  const [mode, setMode] = useState<null | "edit" | "contract" | "leave" | "dep" | "esocial">(null);
+  const [mode, setMode] = useState<null | "edit" | "contract" | "leave" | "dep" | "esocial" | "fim">(null);
   const [dep, setDep] = useState<any | null>(null);
   const e = d.data;
   const done = (m: string) => { setMode(null); setDep(null); d.refresh(); onChanged(m); };
@@ -158,12 +158,14 @@ function EmployeeDetail({ cid, id, canEdit, onClose, onChanged }: { cid: number;
               <Button variant="secondary" onClick={() => setMode("contract")}>Alteração contratual</Button>
               <Button variant="secondary" onClick={() => setMode("leave")}>{e.situacao === "AFASTADO" ? "Registrar retorno" : "Registrar afastamento"}</Button>
               {e.tipo === "EMPREGADO" && <Button variant="secondary" onClick={() => { setDep(null); setMode("dep"); }}>Adicionar dependente</Button>}
-              {e.tipo === "EMPREGADO" && <Button variant="secondary" onClick={() => setMode("esocial")}>Dados do eSocial</Button>}
+              <Button variant="secondary" onClick={() => setMode("esocial")}>Dados do eSocial</Button>
+              {e.tipo === "SOCIO" && <Button variant="secondary" onClick={() => setMode("fim")}>Encerrar sócio/diretor</Button>}
             </div>
           )}
           {mode === "contract" && <ContractChange cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
           {mode === "leave" && <Leave cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
           {mode === "esocial" && <EsocialData cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
+          {mode === "fim" && <TsvEnd cid={cid} e={e} onCancel={() => setMode(null)} onDone={done} />}
           {mode === "dep" && <DependentForm cid={cid} e={e} dep={dep} onCancel={() => setMode(null)} onDone={done} />}
           {e.tipo === "EMPREGADO" && (
             <div>
@@ -278,15 +280,48 @@ const JORNADA: Record<string, string> = {
   "7": "Turno ininterrupto de revezamento", "9": "Demais tipos de jornada",
 };
 
+const CATEG_SOCIO: Record<string, string> = {
+  "723": "723 · Empresário, sócio ou membro de conselho", "721": "721 · Diretor não empregado, com FGTS",
+  "722": "722 · Diretor não empregado, sem FGTS",
+};
+const MOTIVOS_TSV: Record<string, string> = {
+  "01": "Exoneração do diretor não empregado sem justa causa", "02": "Término de mandato do diretor não empregado",
+  "03": "Exoneração a pedido de diretor não empregado", "04": "Exoneração por culpa recíproca ou força maior",
+  "05": "Morte do diretor não empregado", "06": "Exoneração por falência, encerramento ou supressão de parte da empresa",
+  "07": "Mudança de CPF", "99": "Outros",
+};
+
+function TsvEnd({ cid, e, onCancel, onDone }: { cid: number; e: any; onCancel: () => void; onDone: (m: string) => void }) {
+  const [f, setF] = useState({ data: today(), motivo: "" });
+  const s = useSubmit(onDone);
+  return (
+    <Box title="Encerramento do sócio/diretor (S-2399)" err={s.err} busy={s.busy} onCancel={onCancel}
+      onSave={() => s.run(() => api(`/companies/${cid}/employees/${e.id}/tsv-end`, { body: { data: f.data, motivo: f.motivo || null } }),
+        "Encerramento registrado. Gere o S-2399 em eSocial › Gerar eventos.")}>
+      <div className="grid gap-3 sm:grid-cols-4">
+        <Field label="Data do término"><Input type="date" value={f.data} onChange={(ev) => setF({ ...f, data: ev.target.value })} /></Field>
+        <Field label="Motivo (obrigatório para diretor com FGTS)" className="sm:col-span-3">
+          <Select value={f.motivo} onChange={(ev) => setF({ ...f, motivo: ev.target.value })}>
+            <option value="">Não informar</option>
+            {Object.entries(MOTIVOS_TSV).map(([k, v]) => <option key={k} value={k}>{k} · {v}</option>)}
+          </Select>
+        </Field>
+      </div>
+      <p className="text-xs text-slate-500">O pró-labore entra na folha mensal até o mês do término; a partir do mês seguinte deixa de ser calculado.</p>
+    </Box>
+  );
+}
+
 function EsocialData({ cid, e, onCancel, onDone }: { cid: number; e: any; onCancel: () => void; onDone: (m: string) => void }) {
   const d = e.esocial || {};
+  const socio = e.tipo === "SOCIO";
   const [f, setF] = useState<any>({ sexo: "", raca_cor: "", est_civ: "", grau_instr: "", logradouro: "", numero: "", complemento: "", bairro: "",
-    cep: "", cod_municipio: "", uf: "", telefone: "", tp_jornada: "9", dsc_jorn: "", cnpj_sindicato: "", ...d });
+    cep: "", cod_municipio: "", uf: "", telefone: "", tp_jornada: "9", dsc_jorn: "", cnpj_sindicato: "", cod_categ: socio ? "723" : "", ...d });
   const s = useSubmit(onDone);
   const set = (k: string) => (ev: any) => setF({ ...f, [k]: ev.target.value });
   const opts = (m: Record<string, string>) => [<option key="" value="">Selecione</option>, ...Object.entries(m).map(([k, v]) => <option key={k} value={k}>{v}</option>)];
   return (
-    <Box title="Dados exigidos pelo eSocial (S-2200)" err={s.err} busy={s.busy} onCancel={onCancel}
+    <Box title={socio ? "Dados exigidos pelo eSocial (S-2300, sócio/diretor)" : "Dados exigidos pelo eSocial (S-2200)"} err={s.err} busy={s.busy} onCancel={onCancel}
       onSave={() => s.run(() => api(`/companies/${cid}/employees/${e.id}/esocial`, { method: "PUT", body: f }), "Dados do eSocial salvos.")}>
       <div className="grid gap-3 sm:grid-cols-4">
         <Field label="Sexo"><Select value={f.sexo} onChange={set("sexo")}>{opts({ M: "Masculino", F: "Feminino" })}</Select></Field>
@@ -301,11 +336,16 @@ function EsocialData({ cid, e, onCancel, onDone }: { cid: number; e: any; onCanc
         <Field label="Município (código IBGE)" hint="7 dígitos"><Input value={f.cod_municipio} onChange={set("cod_municipio")} /></Field>
         <Field label="UF"><Input value={f.uf} maxLength={2} onChange={set("uf")} /></Field>
         <Field label="Telefone"><Input value={f.telefone} onChange={set("telefone")} /></Field>
-        <Field label="Tipo de jornada" className="sm:col-span-3"><Select value={f.tp_jornada} onChange={set("tp_jornada")}>{Object.entries(JORNADA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
-        <Field label="Descrição da jornada" className="sm:col-span-4"><Input value={f.dsc_jorn} onChange={set("dsc_jorn")} placeholder="Ex.: segunda a sexta, das 8h às 17h, com 1h de intervalo" /></Field>
-        <Field label="CNPJ do sindicato" hint="Em branco: o da configuração do eSocial"><Input value={f.cnpj_sindicato} onChange={set("cnpj_sindicato")} /></Field>
+        {socio ? (
+          <Field label="Categoria no eSocial" className="sm:col-span-3"><Select value={f.cod_categ} onChange={set("cod_categ")}>{Object.entries(CATEG_SOCIO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
+        ) : (<>
+          <Field label="Tipo de jornada" className="sm:col-span-3"><Select value={f.tp_jornada} onChange={set("tp_jornada")}>{Object.entries(JORNADA).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</Select></Field>
+          <Field label="Descrição da jornada" className="sm:col-span-4"><Input value={f.dsc_jorn} onChange={set("dsc_jorn")} placeholder="Ex.: segunda a sexta, das 8h às 17h, com 1h de intervalo" /></Field>
+          <Field label="CNPJ do sindicato" hint="Em branco: o da configuração do eSocial"><Input value={f.cnpj_sindicato} onChange={set("cnpj_sindicato")} /></Field>
+        </>)}
       </div>
-      <p className="text-xs text-slate-500">Nascimento, CPF, cargo, CBO e salário vêm do cadastro principal; os dependentes precisam de data de nascimento.</p>
+      <p className="text-xs text-slate-500">Nascimento, CPF, cargo, CBO e {socio ? "pró-labore" : "salário"} vêm do cadastro principal{socio ? "" : "; os dependentes precisam de data de nascimento"}.
+        Depois que a admissão (ou o início do sócio) for aceita pelo eSocial, mudanças nestes dados geram a alteração cadastral (S-2205).</p>
     </Box>
   );
 }

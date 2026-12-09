@@ -43,3 +43,19 @@ export async function api<T = any>(path: string, opts: Opts = {}): Promise<T> {
   }
   return data as T;
 }
+
+/** Baixa um arquivo da API (PDF, XML...). Em erro, lança ApiError com a mensagem do servidor. */
+export async function download(path: string, fallbackName: string): Promise<void> {
+  const url = path.startsWith("/api") ? path : `/api${path}`;
+  const res = await fetch(url, { credentials: "same-origin" });
+  if (!res.ok) {
+    let msg = "Não foi possível baixar o arquivo.";
+    try { const d = await res.json(); if (typeof d?.detail === "string") msg = d.detail; } catch {}
+    throw new ApiError(res.status, msg);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") || "")?.[1] || fallbackName;
+  const href = URL.createObjectURL(await res.blob());
+  const a = document.createElement("a");
+  a.href = href; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(href), 10000);
+}

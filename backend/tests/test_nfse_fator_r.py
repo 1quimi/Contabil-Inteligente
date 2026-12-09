@@ -208,7 +208,8 @@ def test_fator_r_uses_payroll_and_nfse(admin, company):
     assert next(m for m in fr["meses"] if m["competencia"] == "2026-04-01")["fonte_folha"] is None
 
     fr = admin.get(f"/api/companies/{company}/fator-r", params={"pa": "2026-05", "fonte": "CONTABIL"}).json()
-    assert fr["fator_r"] is None and any("Sem receita no período" in a for a in fr["avisos"])
+    # as notas importadas geram os lançamentos de receita: a contabilidade mostra o mesmo faturamento das NFS-e
+    assert Decimal(fr["receita_12"]) == Decimal("360000.00") and fr["fonte_receita"] == "CONTABIL"
 
 
 def test_fator_r_start_of_activity(admin, company):

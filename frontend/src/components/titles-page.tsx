@@ -1,5 +1,5 @@
 "use client";
-import { Plus } from "lucide-react";
+import { Landmark, Plus } from "lucide-react";
 import React, { useState } from "react";
 import { api } from "@/lib/api";
 import { date, money, toNumber } from "@/lib/format";
@@ -24,11 +24,17 @@ export function TitlesPage({ cid, kind }: { cid: number; kind: Kind }) {
   const label = kind === "PAGAR" ? "Contas a pagar" : "Contas a receber";
   const items: any[] = list.data?.itens || [];
   const done = (m: string) => { setMsg(m); setSettle(null); setCreating(false); list.refresh(); };
+  const [auto, setAuto] = useState(false);
+  const cnt = list.data?.contagem;
+  const TABS: [string, string][] = [["EM_ABERTO", "Em aberto"], ["VENCIDO", "Vencidos"], ["QUITADO", kind === "PAGAR" ? "Pagos" : "Recebidos"],
+    ["CANCELADO", "Cancelados"], ["", "Todos"]];
 
   return (
     <div>
       <PageHeader title={label} subtitle={kind === "PAGAR" ? "Fornecedores, despesas e obrigações a vencer." : "Clientes, vendas e serviços a receber."}
-        actions={canPost && <Button onClick={() => setCreating(true)}><Plus size={16} /> Novo título</Button>} />
+        actions={canPost && <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => setAuto(true)}><Landmark size={16} /> Baixar pelo extrato</Button>
+          <Button onClick={() => setCreating(true)}><Plus size={16} /> Novo título</Button></div>} />
       {msg && <div className="mb-3"><Alert tone="green">{msg}</Alert></div>}
       {list.data && (
         <div className="mb-4 grid gap-3 sm:grid-cols-3">
@@ -38,11 +44,14 @@ export function TitlesPage({ cid, kind }: { cid: number; kind: Kind }) {
         </div>
       )}
       <Card>
-        <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
-          <Select value={f.status} onChange={set("status")}>
-            <option value="EM_ABERTO">Em aberto</option><option value="VENCIDO">Vencidos</option><option value="QUITADO">Quitados</option>
-            <option value="CANCELADO">Cancelados</option><option value="">Todos</option>
-          </Select>
+        <div className="mb-3 flex flex-wrap gap-1 border-b border-slate-200" role="tablist">
+          {TABS.map(([v, l]) => (
+            <button key={v || "TODOS"} role="tab" aria-selected={f.status === v} onClick={() => setF({ ...f, status: v })}
+              className={"-mb-px border-b-2 px-3 py-2 text-sm font-medium " + (f.status === v ? "border-navy-900 text-navy-900" : "border-transparent text-slate-500 hover:text-navy-900")}>
+              {l}{cnt && <span className={"ml-1.5 rounded-full px-1.5 py-0.5 text-xs " + (v === "VENCIDO" && cnt[v] ? "bg-red-100 text-red-700" : "bg-slate-100 text-slate-600")}>
+                {cnt[v || "TODOS"]}</span>}</button>))}
+        </div>
+        <div className="mb-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
           <Select value={f.party_id} onChange={set("party_id")}><option value="">{kind === "PAGAR" ? "Todos os fornecedores" : "Todos os clientes"}</option>
             {parties.data?.map((p) => <option key={p.id} value={p.id}>{p.nome}</option>)}</Select>
           <Input type="date" aria-label="Vencimento de" value={f.due_from} onChange={set("due_from")} />
@@ -62,7 +71,10 @@ export function TitlesPage({ cid, kind }: { cid: number; kind: Kind }) {
                   <div className="text-xs text-slate-500">{t.conta.codigo} {t.conta.nome}{t.documento && ` · doc. ${t.documento}`}</div></td>
                 <td className={td + " text-right"}><Money value={t.valor} /></td>
                 <td className={td + " text-right"}><Money value={t.em_aberto} /></td>
-                <td className={td}><TitleBadge t={t} /></td>
+                <td className={td}><TitleBadge t={t} />
+                  {t.ultima_baixa && <div className="mt-1 whitespace-nowrap text-xs text-slate-500">
+                    {t.status === "QUITADO" ? (kind === "PAGAR" ? "Pago" : "Recebido") : "Última baixa"} em {date(t.ultima_baixa.data)}
+                    {t.ultima_baixa.pelo_extrato && <div>pelo extrato bancário</div>}</div>}</td>
                 <td className={td + " whitespace-nowrap text-right"}>
                   <div className="flex flex-col items-end gap-1">
                     {canPost && (t.status === "ABERTO" || t.status === "PARCIAL") && <button className="text-pos hover:underline" onClick={() => setSettle(t)}>{kind === "PAGAR" ? "Pagar" : "Receber"}</button>}
@@ -73,10 +85,42 @@ export function TitlesPage({ cid, kind }: { cid: number; kind: Kind }) {
           </Table>
         )}
       </Card>
+      {auto && <AutoSettle cid={cid} onClose={() => setAuto(false)} onDone={(m) => { setAuto(false); done(m); }} />}
       {creating && <NewTitle cid={cid} kind={kind} parties={parties.data || []} onClose={() => setCreating(false)} onDone={done} />}
       {settle && <SettleModal cid={cid} title={settle} onClose={() => setSettle(null)} onDone={done} />}
       {detail && <TitleDetail cid={cid} id={detail} onClose={() => setDetail(null)} onChanged={(m) => { setMsg(m); list.refresh(); }} />}
     </div>
+  );
+}
+
+function AutoSettle({ cid, onClose, onDone }: { cid: number; onClose: () => void; onDone: (m: string) => void }) {
+  const [incl, setIncl] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function run() {
+    setBusy(true); setErr(null);
+    try {
+      const r = await api(`/companies/${cid}/titles/auto-settle`, { body: { incluir_classificadas: incl } });
+      onDone(r.baixados ? `${r.baixados} título(s) baixado(s) pelo extrato (${r.recebimentos} recebimento(s), ${r.pagamentos} pagamento(s))`
+        + `${r.substituidos ? `; ${r.substituidos} lançamento(s) do extrato estornado(s) para não ficar em dobro` : ""}.`
+        : "Nenhuma movimentação do extrato correspondeu a um título em aberto.");
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title="Baixar títulos pelo extrato">
+      <div className="space-y-3 p-4 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <p>O sistema procura, nos extratos importados, entradas e saídas com o mesmo valor do saldo em aberto de cada título (vencimento até 60 dias
+          antes ou depois) e dá a baixa com a data e a conta do extrato, já conciliada. Quando há mais de um título com o mesmo valor, decide pelo
+          nome ou CNPJ na descrição do extrato e pelo vencimento mais próximo; se ainda houver dúvida, a movimentação fica para você escolher em Classificação.</p>
+        <p className="text-slate-500">Isso também acontece sozinho ao importar um extrato e ao lançar títulos ou notas novas.</p>
+        <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={incl} onChange={(e) => setIncl(e.target.checked)} />
+          <span>Incluir movimentações que já foram classificadas como receita ou despesa. O lançamento do extrato é estornado e trocado pela baixa
+            do título, para a receita ou a despesa não ficar em dobro.</span></label>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button>
+          <Button loading={busy} onClick={run}>Baixar pelo extrato</Button></div>
+      </div>
+    </Modal>
   );
 }
 

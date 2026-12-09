@@ -1,8 +1,8 @@
 """Certificados digitais A1 e eSocial (eventos, lotes, configuração por empresa)."""
 import enum
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import Boolean, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy import Boolean, Date, DateTime, Enum, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -81,6 +81,8 @@ class ESocialStatus(str, enum.Enum):
     ACEITO = "ACEITO"  # processado com recibo
     REJEITADO = "REJEITADO"  # processado com ocorrências impeditivas
     SUBSTITUIDO = "SUBSTITUIDO"  # regerado antes do envio (o XML antigo fica guardado)
+    RETIFICADO = "RETIFICADO"  # aceito, depois corrigido por uma retificação aceita (indRetif=2)
+    EXCLUIDO = "EXCLUIDO"  # aceito, depois excluído por um S-3000 aceito
 
 
 class ESocialEvent(Base):
@@ -101,6 +103,7 @@ class ESocialEvent(Base):
     errors: Mapped[list] = mapped_column(JSONType, default=list)
     batch_id: Mapped[int | None] = mapped_column(ForeignKey("esocial_batches.id"))
     receipt: Mapped[str | None] = mapped_column(String(40))  # nrRecibo
+    ref_receipt: Mapped[str | None] = mapped_column(String(40))  # recibo do evento retificado ou excluído (S-3000)
     response_xml: Mapped[str | None] = mapped_column(Text)
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -163,3 +166,19 @@ class ESocialImportJob(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class SstRecord(Base):
+    """Dados de saúde e segurança do trabalho informados pelo escritório: CAT (S-2210), ASO (S-2220) e condições
+    ambientais (S-2240). Cada registro gera o seu evento; correções depois do envio vão por retificação."""
+
+    __tablename__ = "sst_records"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    employee_id: Mapped[int] = mapped_column(ForeignKey("employees.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(6))  # S-2210, S-2220, S-2240
+    date: Mapped[date] = mapped_column(Date)  # data do acidente, do ASO ou do início da condição
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -3,8 +3,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import case, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import and_, case, exists, func, select
+from sqlalchemy.orm import Session, aliased
 
 from app.models import (
     Account,
@@ -149,7 +149,8 @@ def _next_number(db: Session, company_id: int) -> int:
     # Bloqueia a linha da empresa para serializar a numeração sequencial.
     db.execute(select(Company.id).where(Company.id == company_id).with_for_update())
     n = db.scalar(select(func.max(JournalEntry.number)).where(JournalEntry.company_id == company_id))
-    return (n or 0) + 1
+    purged = db.scalar(select(Company.last_purged_entry_number).where(Company.id == company_id))
+    return max(n or 0, purged or 0) + 1
 
 
 def create_entry(
@@ -281,8 +282,10 @@ def reverse_entry(
         tx.journal_entry_id = None
     from app.services.finance import on_entry_reversed
     from app.services.payroll import on_entry_reversed as payroll_reversed
+    from app.services.nfse_contabil import on_entry_reversed as nfse_reversed
     on_entry_reversed(db, entry.id)
     payroll_reversed(db, entry.id)
+    nfse_reversed(db, entry.id)
     audit(db, user, "lancamento.estornar", "journal_entry", entry.id, company_id=company_id,
           after={"estorno_id": rev.id, "estorno_numero": rev.number, "motivo": reason.strip()})
     db.flush()
@@ -290,6 +293,23 @@ def reverse_entry(
 
 
 # ---------------------------------------------------------------- saldos
+
+def not_closing():
+    """Condição SQL: fora os lançamentos de encerramento do exercício e os estornos deles. Um encerramento estornado
+    soma zero com o seu estorno; tirar só um dos dois dobraria (ou zeraria) o resultado do ano."""
+    orig = aliased(JournalEntry)
+    return and_(JournalEntry.origin != EntryOrigin.ENCERRAMENTO,
+                ~exists().where(orig.id == JournalEntry.reversal_of_id, orig.origin == EntryOrigin.ENCERRAMENTO))
+
+
+def closing_entry_ids(db: Session, company_id: int) -> set[int]:
+    """Ids dos lançamentos de encerramento e dos estornos deles."""
+    ids = set(db.scalars(select(JournalEntry.id).where(JournalEntry.company_id == company_id,
+                                                       JournalEntry.origin == EntryOrigin.ENCERRAMENTO)))
+    if ids:
+        ids |= set(db.scalars(select(JournalEntry.id).where(JournalEntry.reversal_of_id.in_(ids))))
+    return ids
+
 
 @dataclass
 class Movement:
@@ -318,7 +338,7 @@ def movements(
         .group_by(JournalLine.account_id)
     )
     if exclude_closing:
-        q = q.where(JournalEntry.origin != EntryOrigin.ENCERRAMENTO)
+        q = q.where(not_closing())
     out = {}
     for aid, prev, d, c in db.execute(q):
         out[aid] = Movement(money(prev), money(d), money(c))

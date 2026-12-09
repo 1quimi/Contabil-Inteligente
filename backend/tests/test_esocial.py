@@ -190,7 +190,10 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
                       job_title="Sócio administrador", salary="5000", admission_date="2020-01-01")
     pend = admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]
     adm = next(p for p in pend if p["tipo"] == "S-2200")
-    assert "sexo" in adm["pendencias"] and not any(p.get("id") == socio["id"] for p in pend)
+    assert "sexo" in adm["pendencias"]
+    # sócio (723): o S-2300 é obrigatório para as categorias 721 a 723
+    tsv = next(p for p in pend if p["tipo"] == "S-2300" and p["id"] == socio["id"])
+    assert "sexo" in tsv["pendencias"]
     r = _gen(admin, company, expect=422, tipo="S-2200", id=e["id"])
     assert "Complete o cadastro" in r["detail"]
     r = admin.put(f"/api/companies/{company}/employees/{e['id']}/esocial", json={**ESOCIAL_DATA, "uf": "XX"})
@@ -211,11 +214,11 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
                json={"date": "2026-02-10", "afastado": True, "reason": "Atestado médico", "cod_mot_afast": "03"})
     admin.post(f"/api/companies/{company}/employees/{e['id']}/leave",
                json={"date": "2026-02-25", "afastado": False, "reason": "Retorno ao trabalho"})
-    pend = admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]
+    pend = [p for p in admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"] if p["tipo"] != "S-2300"]
     assert [p["tipo"] for p in pend] == ["S-2206", "S-2230", "S-2230"]
     for p in pend:
         _all_valid(_gen(admin, company, tipo=p["tipo"], id=p["id"]))
-    assert admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"] == []
+    assert [p["tipo"] for p in admin.get(f"/api/companies/{company}/esocial/pending").json()["pendentes"]] == ["S-2300"]
 
     # Folha de março com outros proventos e descontos -> S-1200, S-1210, S-1299
     run = admin.post(f"/api/companies/{company}/payroll-runs",
@@ -235,9 +238,14 @@ def test_events_generated_from_registry_and_payroll_are_schema_valid(admin, comp
     ev = admin.get(f"/api/companies/{company}/esocial/events/{maria['id']}/xml")
     assert ev.status_code == 200 and b"<codRubr>OP010</codRubr>" in ev.content and b"<codRubr>OD</codRubr>" in ev.content
     _all_valid(_gen(admin, company, tipo="S-1210", periodo="2026-04"))
-    _all_valid(_gen(admin, company, tipo="S-1299", periodo="2026-03"))
-    # Gerar de novo substitui o anterior ainda não enviado
-    again = _gen(admin, company, tipo="S-1299", periodo="2026-03")
+    fech = _gen(admin, company, tipo="S-1299", periodo="2026-03")
+    _all_valid(fech)
+    xml = admin.get(f"/api/companies/{company}/esocial/events/{fech['eventos'][0]['id']}/xml").content
+    assert b"<transDCTFWeb>S</transDCTFWeb>" in xml  # pede a transmissão imediata da DCTFWeb (padrão)
+    # Gerar de novo substitui o anterior ainda não enviado; sem a transmissão automática da DCTFWeb
+    again = _gen(admin, company, tipo="S-1299", periodo="2026-03", transmitir_dctfweb=False)
+    _all_valid(again)
+    assert b"transDCTFWeb" not in admin.get(f"/api/companies/{company}/esocial/events/{again['eventos'][0]['id']}/xml").content
     events = admin.get(f"/api/companies/{company}/esocial/events?tipo=S-1299").json()["eventos"]
     assert [x["id"] for x in events] == [again["eventos"][0]["id"]]
     subst = admin.get(f"/api/companies/{company}/esocial/events?situacao=SUBSTITUIDO&tipo=S-1299").json()["eventos"]
@@ -381,3 +389,19 @@ def test_send_and_query_batch(admin, company, monkeypatch):
                     conn.execute(text(sql))
     usos = [u["acao"] for u in admin.get(f"/api/certificates/{c['id']}/uses").json()["usos"]]
     assert {"assinatura", "transmissao", "consulta"} <= set(usos)
+
+
+def test_ecnpj_belongs_to_its_own_company_even_if_another_was_selected(admin, company):
+    """Cenário do usuário: o e-CNPJ da empresa B cadastrado com a empresa A selecionada. O certificado fica com B, a tela
+    de NFS-e de B já o usa sem precisar escolher, e A continua sem acesso a ele."""
+    from tests.conftest import create_company
+    b = create_company(admin, cnpj="11444777000161", razao_social="Empresa B Ltda")
+    data, _ = make_pfx(cnpj="11444777000161")
+    c = upload(admin, data, company_id=company)  # selecionada: a empresa A
+    assert c["empresa"]["id"] == b
+    cfg = admin.get(f"/api/companies/{b}/nfse/config").json()
+    assert cfg["certificado"]["id"] == c["id"]
+    assert [x["id"] for x in admin.get(f"/api/companies/{b}/nfse/certificates").json()["certificados"]] == [c["id"]]
+    assert [x["id"] for x in admin.get(f"/api/companies/{b}/esocial/certificates").json()["certificados"]] == [c["id"]]
+    assert admin.get(f"/api/companies/{company}/nfse/config").json()["certificado"] is None
+    assert c["id"] not in [x["id"] for x in admin.get(f"/api/companies/{company}/esocial/certificates").json()["certificados"]]

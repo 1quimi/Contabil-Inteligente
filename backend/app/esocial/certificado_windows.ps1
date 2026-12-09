@@ -46,7 +46,10 @@ try {
     $sx.SigningKey = $chave
     $sx.SignedInfo.CanonicalizationMethod = 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315'
     $sx.SignedInfo.SignatureMethod = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'
-    $ref = New-Object System.Security.Cryptography.Xml.Reference('')
+    # Sem referência: documento todo (eSocial). Com referência: o elemento com esse Id (DPS e eventos da NFS-e nacional).
+    $uri = ''
+    if ($in.referencia) { $uri = '#' + $in.referencia }
+    $ref = New-Object System.Security.Cryptography.Xml.Reference($uri)
     $ref.AddTransform((New-Object System.Security.Cryptography.Xml.XmlDsigEnvelopedSignatureTransform))
     $ref.AddTransform((New-Object System.Security.Cryptography.Xml.XmlDsigC14NTransform))
     $ref.DigestMethod = 'http://www.w3.org/2001/04/xmlenc#sha256'
@@ -63,15 +66,17 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $req = [System.Net.HttpWebRequest]::Create($in.url)
     $req.Method = 'POST'
-    $req.ContentType = 'text/xml;charset=UTF-8'
-    $req.Headers.Add('SOAPAction', $in.soapAction)
+    if ($in.contentType) { $req.ContentType = $in.contentType } else { $req.ContentType = 'text/xml;charset=UTF-8' }
+    if ($in.soapAction) { $req.Headers.Add('SOAPAction', $in.soapAction) }
+    $req.Accept = '*/*'
+    $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
     $req.Timeout = [int]$in.timeoutMs
     [void]$req.ClientCertificates.Add($c)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($in.corpo)
     $req.ContentLength = $bytes.Length
     $s = $req.GetRequestStream(); $s.Write($bytes, 0, $bytes.Length); $s.Close()
     try { $resp = $req.GetResponse() } catch [System.Net.WebException] {
-      if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw "Falha de conexão com o eSocial: $($_.Exception.Message)" }
+      if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw "Falha de conexão com o servidor: $($_.Exception.Message)" }
     }
     $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
     $corpo = $leitor.ReadToEnd(); $leitor.Close()
@@ -82,16 +87,24 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $req = [System.Net.HttpWebRequest]::Create($in.url)
     $req.Method = 'GET'
-    $req.Accept = 'application/json'
+    if ($in.accept) { $req.Accept = $in.accept } else { $req.Accept = 'application/json' }
     $req.Timeout = [int]$in.timeoutMs
     $req.AutomaticDecompression = [System.Net.DecompressionMethods]::GZip -bor [System.Net.DecompressionMethods]::Deflate
     [void]$req.ClientCertificates.Add($c)
     try { $resp = $req.GetResponse() } catch [System.Net.WebException] {
       if ($_.Exception.Response) { $resp = $_.Exception.Response } else { throw "Falha de conexão com o servidor: $($_.Exception.Message)" }
     }
-    $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
-    $corpo = $leitor.ReadToEnd(); $leitor.Close()
-    Gravar @{ ok = $true; status = [int]$resp.StatusCode; corpo = $corpo }
+    if ($in.binario) {
+      # Arquivo (PDF do DANFSe): bytes em Base64, sem passar por texto
+      $status = [int]$resp.StatusCode; $tipo = [string]$resp.ContentType
+      $mem = New-Object System.IO.MemoryStream
+      $resp.GetResponseStream().CopyTo($mem); $resp.Close()
+      Gravar @{ ok = $true; status = $status; tipo = $tipo; corpoB64 = [Convert]::ToBase64String($mem.ToArray()) }
+    } else {
+      $leitor = New-Object System.IO.StreamReader($resp.GetResponseStream(), [System.Text.Encoding]::UTF8)
+      $corpo = $leitor.ReadToEnd(); $leitor.Close()
+      Gravar @{ ok = $true; status = [int]$resp.StatusCode; corpo = $corpo }
+    }
   }
 } catch {
   Gravar @{ ok = $false; erro = $_.Exception.Message }

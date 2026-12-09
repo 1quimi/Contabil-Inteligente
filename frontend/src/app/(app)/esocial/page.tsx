@@ -13,12 +13,13 @@ export default function Page() {
   return <CompanyPage perm="esocial.ver">{(cid) => <ESocial cid={cid} />}</CompanyPage>;
 }
 
-const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["importar", "Importar do eSocial"], ["config", "Configuração"]] as const;
+const TABS = [["pendencias", "Gerar eventos"], ["eventos", "Eventos"], ["lotes", "Lotes enviados"], ["sst", "Saúde e segurança (SST)"], ["importar", "Importar do eSocial"], ["config", "Configuração"]] as const;
 type Tab = (typeof TABS)[number][0];
 
 const SITUACAO: Record<string, [string, "gray" | "green" | "red" | "amber" | "blue"]> = {
   PENDENTE: ["Pronto para envio", "blue"], INVALIDO: ["Inválido no leiaute", "red"], ENVIADO: ["Aguardando processamento", "amber"],
   ACEITO: ["Aceito", "green"], REJEITADO: ["Rejeitado", "red"], SUBSTITUIDO: ["Substituído", "gray"],
+  RETIFICADO: ["Retificado (substituído por retificação aceita)", "gray"], EXCLUIDO: ["Excluído (S-3000 aceito)", "gray"],
 };
 
 function ESocial({ cid }: { cid: number }) {
@@ -49,8 +50,9 @@ function ESocial({ cid }: { cid: number }) {
                 className={cx("-mb-px whitespace-nowrap border-b-2 px-3 py-2 text-sm", tab === k ? "border-navy-700 font-medium text-navy-900" : "border-transparent text-slate-500 hover:text-slate-800")}>{l}</button>
             ))}
           </div>
-          {tab === "pendencias" && <Generate cid={cid} onDone={(m) => { notify(m); setTab("eventos"); }} />}
-          {tab === "eventos" && <Events cid={cid} cfg={c} onSent={(m) => { notify(m); setTab("lotes"); }} />}
+          {tab === "pendencias" && <Generate cid={cid} cfg={c} onDone={(m) => { notify(m); setTab("eventos"); }} />}
+          {tab === "eventos" && <Events cid={cid} cfg={c} onSent={(m) => { notify(m); setTab("lotes"); }} onGenerated={(m) => notify(m)} />}
+          {tab === "sst" && <Sst cid={cid} onGenerated={(m) => { notify(m); setTab("eventos"); }} />}
           {tab === "lotes" && <Batches cid={cid} />}
           {tab === "importar" && <ImportTab cid={cid} onImported={() => cfg.refresh()} />}
           {tab === "config" && <Config cid={cid} c={c} onSaved={(d) => { cfg.setData(d); setMsg("Configuração salva."); }} onImport={() => setTab("importar")} />}
@@ -62,15 +64,17 @@ function ESocial({ cid }: { cid: number }) {
 
 // ------------------------------------------------------------------ geração
 
-function Generate({ cid, onDone }: { cid: number; onDone: (m: string) => void }) {
+function Generate({ cid, cfg, onDone }: { cid: number; cfg: any; onDone: (m: string) => void }) {
   const { can } = useApp();
   const p = useData<any>(() => api(`/companies/${cid}/esocial/pending`), [cid]);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const now = new Date();
   const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const [dctf, setDctf] = useState(true);
   const [periodo, setPeriodo] = useState(`${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`);
   const edit = can("esocial.gerar");
+  const [compl, setCompl] = useState(false);
 
   async function gen(key: string, body: any) {
     setErr(null); setBusy(key);
@@ -96,6 +100,7 @@ function Generate({ cid, onDone }: { cid: number; onDone: (m: string) => void })
                   <td className={td + " whitespace-nowrap font-medium"}>{x.tipo === "TABELAS" ? "Tabelas" : x.tipo}</td>
                   <td className={td}>{x.descricao}
                     {x.pendencias?.length > 0 && <div className="text-xs text-amber-700">Falta no cadastro: {x.pendencias.join(", ")}. <Link className="underline" href="/folha/funcionarios">Completar em Funcionários › Dados do eSocial</Link></div>}
+                    {x.tipo === "S-2205" && <div className="text-xs text-slate-500">O evento leva o cadastro atual; uma alteração cobre as anteriores.</div>}
                   </td>
                   <td className={td + " text-right"}>{edit && <Button variant="secondary" loading={busy === key} onClick={() => gen(key, { tipo: x.tipo, id: x.id ?? null })}>Gerar</Button>}</td>
                 </tr>);
@@ -109,19 +114,26 @@ function Generate({ cid, onDone }: { cid: number; onDone: (m: string) => void })
           {edit && <>
             <Button variant="secondary" loading={busy === "S-1200"} onClick={() => gen("S-1200", { tipo: "S-1200", periodo })}>S-1200 Remuneração</Button>
             <Button variant="secondary" loading={busy === "S-1210"} onClick={() => gen("S-1210", { tipo: "S-1210", periodo })}>S-1210 Pagamentos</Button>
-            <Button variant="secondary" loading={busy === "S-1299"} onClick={() => gen("S-1299", { tipo: "S-1299", periodo })}>S-1299 Fechamento</Button>
+            <Button variant="secondary" onClick={() => setCompl(true)}>S-1280 Informações complementares</Button>
+            <Button variant="secondary" loading={busy === "S-1299"} onClick={() => gen("S-1299", { tipo: "S-1299", periodo, transmitir_dctfweb: dctf })}>S-1299 Fechamento</Button>
+            <label className="flex items-center gap-1 text-sm text-slate-700"><input type="checkbox" checked={dctf} onChange={(e) => setDctf(e.target.checked)} /> Transmitir a DCTFWeb no fechamento</label>
+            <Button variant="secondary" loading={busy === "S-1298"} onClick={() => { if (window.confirm(`Gerar a reabertura (S-1298) do período ${periodo}? Depois de corrigir, feche o período de novo (S-1299).`)) gen("S-1298", { tipo: "S-1298", periodo }); }}>S-1298 Reabertura</Button>
           </>}
         </div>
         <p className="mt-2 text-xs text-slate-500">O S-1200 usa os cálculos fechados com competência no período; o S-1210 usa os pagamentos feitos no mês (ex.: folha de março paga em abril entra no S-1210 de abril).
-          Envie o fechamento (S-1299) depois que remuneração e pagamentos forem aceitos.</p>
+          Envie o fechamento (S-1299) depois que remuneração e pagamentos forem aceitos. Para corrigir um período já fechado, envie a reabertura (S-1298),
+          retifique ou exclua os eventos na lista de Eventos e feche de novo.</p>
+        <p className="mt-1 text-xs text-slate-500">Com "Transmitir a DCTFWeb no fechamento", o S-1299 pede à Receita a transmissão imediata da DCTFWeb do período (campo transDCTFWeb,
+          o mesmo do portal do eSocial). O DARF continua sendo emitido na DCTFWeb, no e-CAC. Se a empresa também tiver EFD-Reinf no mês, confira a declaração no e-CAC.</p>
       </Card>
+      {compl && <Complementary cid={cid} cfg={cfg} periodo={periodo} onClose={() => setCompl(false)} onDone={(m) => { setCompl(false); onDone(m); }} />}
     </div>
   );
 }
 
 // ------------------------------------------------------------------ eventos
 
-function Events({ cid, cfg, onSent }: { cid: number; cfg: any; onSent: (m: string) => void }) {
+function Events({ cid, cfg, onSent, onGenerated }: { cid: number; cfg: any; onSent: (m: string) => void; onGenerated: (m: string) => void }) {
   const { can } = useApp();
   const [sit, setSit] = useState("");
   const d = useData<any>(() => api(`/companies/${cid}/esocial/events`, { query: { situacao: sit } }), [cid, sit]);
@@ -129,6 +141,20 @@ function Events({ cid, cfg, onSent }: { cid: number; cfg: any; onSent: (m: strin
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const pend = (d.data?.eventos || []).filter((e: any) => e.situacao === "PENDENTE");
+  const gerar = can("esocial.gerar");
+
+  async function act(ev: any, kind: "rectify" | "exclude") {
+    const q = kind === "rectify"
+      ? `Gerar a retificação do ${ev.tipo} com os dados atuais do sistema? O evento aceito continua valendo até a retificação ser aceita.`
+      : `Gerar o S-3000 para excluir o ${ev.tipo} (recibo ${ev.recibo}) do eSocial? Use quando o evento foi enviado por engano.`;
+    if (!window.confirm(q)) return;
+    setErr(null); setBusy(true);
+    try {
+      const r = await api(`/companies/${cid}/esocial/events/${ev.id}/${kind}`, { method: "POST" });
+      setOpen(null); d.refresh();
+      onGenerated(r.situacao === "INVALIDO" ? `${r.tipo} gerado com erro de leiaute: veja os detalhes.` : `${r.tipo} ${kind === "rectify" ? "de retificação" : "(exclusão)"} gerado e pronto para envio.`);
+    } catch (e: any) { setErr(e.message); setOpen(null); } finally { setBusy(false); }
+  }
 
   async function send() {
     const amb = cfg.ambiente === 1 ? "PRODUÇÃO (com efeito jurídico)" : "produção restrita (testes)";
@@ -158,7 +184,7 @@ function Events({ cid, cfg, onSent }: { cid: number; cfg: any; onSent: (m: strin
             const [l, tone] = SITUACAO[e.situacao];
             return (
               <tr key={e.id}>
-                <td className={td + " whitespace-nowrap"}><span className="font-medium">{e.tipo}</span><div className="text-xs text-slate-500">{e.nome}</div></td>
+                <td className={td + " whitespace-nowrap"}><span className="font-medium">{e.tipo}</span>{e.retificacao && <span className="ml-1"><Badge tone="blue">retificação</Badge></span>}<div className="text-xs text-slate-500">{e.nome}</div></td>
                 <td className={td}>{e.descricao}{e.erros.length > 0 && <div className="text-xs text-red-700">{e.erros[0]}{e.erros.length > 1 && ` (+${e.erros.length - 1})`}</div>}</td>
                 <td className={td + " whitespace-nowrap"}><Badge tone={tone}>{l}</Badge></td>
                 <td className={td + " text-xs"}>{e.recibo || "—"}</td>
@@ -177,9 +203,17 @@ function Events({ cid, cfg, onSent }: { cid: number; cfg: any; onSent: (m: strin
             <div>Id do evento: <code className="text-xs">{open.event_id}</code></div>
             <div>Situação: <Badge tone={SITUACAO[open.situacao][1]}>{SITUACAO[open.situacao][0]}</Badge> {open.assinado && <Badge tone="green">assinado</Badge>}</div>
             {open.recibo && <div>Recibo: <b>{open.recibo}</b></div>}
+            {open.recibo_referenciado && <div>{open.tipo === "S-3000" ? "Exclui o evento de recibo" : "Retifica o evento de recibo"}: <b>{open.recibo_referenciado}</b></div>}
             {open.erros.length > 0 && <Alert>{open.erros.map((x: string, i: number) => <div key={i}>{x}</div>)}</Alert>}
             {open.situacao === "INVALIDO" && <p className="text-slate-600">Corrija o cadastro ou a folha e gere o evento de novo: a nova versão substitui esta.</p>}
             {open.situacao === "REJEITADO" && <p className="text-slate-600">Corrija a causa apontada pelo eSocial e gere o evento de novo para reenviar.</p>}
+            {gerar && (open.pode_retificar || open.pode_excluir) && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3">
+                {open.pode_retificar && <Button variant="secondary" loading={busy} onClick={() => act(open, "rectify")}>Retificar</Button>}
+                {open.pode_excluir && <Button variant="secondary" loading={busy} onClick={() => act(open, "exclude")}>Excluir no eSocial (S-3000)</Button>}
+                <span className="text-xs text-slate-500">Corrija antes o cadastro, a folha ou o registro de SST: a retificação leva os dados atuais.</span>
+              </div>
+            )}
           </div>
         </Modal>
       )}
@@ -326,5 +360,271 @@ function Config({ cid, c, onSaved, onImport }: { cid: number; c: any; onSaved: (
         {edit && <div className="flex justify-end"><Button loading={busy} onClick={save}>Salvar</Button></div>}
       </div>
     </Card>
+  );
+}
+
+// ------------------------------------------------------------------ S-1280
+
+function Complementary({ cid, cfg, periodo, onClose, onDone }: { cid: number; cfg: any; periodo: string; onClose: () => void; onDone: (m: string) => void }) {
+  const [f, setF] = useState<any>({ ind_subst_patr: "", perc_red_contrib: "", fator_mes: "", fator_13: "" });
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const simples3 = cfg.class_trib === "03";
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
+  async function save() {
+    setErr(null); setBusy(true);
+    const n = (v: string) => (v === "" ? null : v.replace(",", "."));
+    try {
+      const r = await api(`/companies/${cid}/esocial/generate`, { body: { tipo: "S-1280", periodo, complementar: {
+        ind_subst_patr: f.ind_subst_patr ? Number(f.ind_subst_patr) : null, perc_red_contrib: n(f.perc_red_contrib),
+        fator_mes: n(f.fator_mes), fator_13: n(f.fator_13) } } });
+      onDone(r.invalidos ? "S-1280 gerado com erro de leiaute: veja os detalhes." : "S-1280 gerado e validado no leiaute oficial.");
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+  return (
+    <Modal open onClose={onClose} title={`S-1280 · Informações complementares (${periodo})`}>
+      <div className="space-y-3 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Substituição da contribuição patronal (desoneração)" className="sm:col-span-2">
+            <Select value={f.ind_subst_patr} onChange={set("ind_subst_patr")}>
+              <option value="">Não se aplica</option><option value="1">1 · Integralmente substituída</option><option value="2">2 · Parcialmente substituída</option>
+            </Select>
+          </Field>
+          {f.ind_subst_patr && <Field label="Percentual de redução da contribuição (%)"><Input inputMode="decimal" value={f.perc_red_contrib} onChange={set("perc_red_contrib")} /></Field>}
+          {simples3 && <>
+            <Field label="Fator do mês, atividades concomitantes (%)" hint="Simples Nacional com atividades dos anexos IV e outros"><Input inputMode="decimal" value={f.fator_mes} onChange={set("fator_mes")} /></Field>
+            <Field label="Fator do 13º salário (%)"><Input inputMode="decimal" value={f.fator_13} onChange={set("fator_13")} /></Field>
+          </>}
+        </div>
+        {!simples3 && <p className="text-xs text-slate-500">Os fatores de atividades concomitantes só valem para a classificação tributária 03 (Simples Nacional com tributação substituída e não substituída).</p>}
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button loading={busy} onClick={save}>Gerar S-1280</Button></div>
+      </div>
+    </Modal>
+  );
+}
+
+// ------------------------------------------------------------------ SST
+
+const SST_TIPOS: Record<string, string> = { "S-2220": "ASO (monitoramento da saúde)", "S-2240": "Condições ambientais (agentes nocivos)", "S-2210": "CAT (acidente de trabalho)" };
+const EXAME_OCUP: Record<string, string> = { "0": "Admissional", "1": "Periódico", "2": "Retorno ao trabalho", "3": "Mudança de risco ocupacional", "4": "Monitoração pontual", "9": "Demissional" };
+const UF_LIST = ["AC", "AL", "AP", "AM", "BA", "CE", "DF", "ES", "GO", "MA", "MT", "MS", "MG", "PA", "PB", "PR", "PE", "PI", "RJ", "RN", "RS", "RO", "RR", "SC", "SP", "SE", "TO"];
+
+function Sst({ cid, onGenerated }: { cid: number; onGenerated: (m: string) => void }) {
+  const { can } = useApp();
+  const edit = can("esocial.gerar");
+  const d = useData<any>(() => api(`/companies/${cid}/esocial/sst`), [cid]);
+  const emps = useData<any>(() => api(`/companies/${cid}/employees`), [cid]);
+  const [form, setForm] = useState<{ tipo: string; rec?: any } | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  async function gen(r: any) {
+    setErr(null); setBusy(r.id);
+    try {
+      const res = await api(`/companies/${cid}/esocial/generate`, { body: { tipo: r.tipo, id: r.id } });
+      onGenerated(res.invalidos ? `${r.tipo} gerado com erro de leiaute: veja os detalhes.` : `${r.tipo} gerado e validado no leiaute oficial.`);
+    } catch (e: any) { setErr(e.message); } finally { setBusy(null); }
+  }
+
+  const list = Array.isArray(emps.data) ? emps.data : emps.data?.funcionarios || [];
+  return (
+    <div className="space-y-4">
+      <Card title="Registros de saúde e segurança do trabalho" actions={edit && <div className="flex flex-wrap gap-2">
+        {Object.entries(SST_TIPOS).map(([k, v]) => <Button key={k} variant="secondary" onClick={() => setForm({ tipo: k })}>Novo {k}: {v.split(" (")[0]}</Button>)}
+      </div>}>
+        {(err || d.error) && <Alert>{err || d.error}</Alert>}
+        <p className="mb-2 text-xs text-slate-500">Informe os dados do ASO emitido pelo médico do trabalho, do laudo das condições ambientais (LTCAT/PGR) e das CATs. Cada registro gera o seu evento;
+          se o evento já foi aceito, corrija o registro e use Retificar na lista de Eventos.</p>
+        {!d.data ? <Loading /> : !d.data.registros.length ? <Empty>Nenhum registro de SST.</Empty> : (
+          <Table>
+            <thead><tr><th className={th}>Evento</th><th className={th}>Trabalhador</th><th className={th}>Data</th><th className={th}>Situação no eSocial</th><th className={th}></th></tr></thead>
+            <tbody>{d.data.registros.map((r: any) => (
+              <tr key={r.id}>
+                <td className={td}><span className="font-medium">{r.tipo}</span><div className="text-xs text-slate-500">{SST_TIPOS[r.tipo]}</div></td>
+                <td className={td}>{r.funcionario}</td>
+                <td className={td}>{date(r.data)}</td>
+                <td className={td}>{r.evento ? <Badge tone={SITUACAO[r.evento.situacao][1]}>{SITUACAO[r.evento.situacao][0]}</Badge> : <Badge tone="amber">Não gerado</Badge>}</td>
+                <td className={td + " whitespace-nowrap text-right"}>
+                  {edit && <button className="text-navy-700 hover:underline" onClick={() => setForm({ tipo: r.tipo, rec: r })}>Editar</button>}
+                  {edit && (!r.evento || ["INVALIDO", "REJEITADO", "PENDENTE"].includes(r.evento.situacao)) &&
+                    <Button className="ml-2" variant="secondary" loading={busy === r.id} onClick={() => gen(r)}>{r.evento ? "Gerar de novo" : "Gerar evento"}</Button>}
+                </td>
+              </tr>))}</tbody>
+          </Table>
+        )}
+      </Card>
+      {form && <SstForm cid={cid} tipo={form.tipo} rec={form.rec} emps={list} onClose={() => setForm(null)} onSaved={() => { setForm(null); d.refresh(); }} />}
+    </div>
+  );
+}
+
+function SstForm({ cid, tipo, rec, emps, onClose, onSaved }: { cid: number; tipo: string; rec?: any; emps: any[]; onClose: () => void; onSaved: () => void }) {
+  const init: any = {
+    "S-2220": { tpExameOcup: "1", dtAso: "", resAso: "1", exames: [{ dtExm: "", procRealizado: "" }], nmMed: "", nrCRM: "", ufCRM: "", nmResp: "", crmResp: "", ufCrmResp: "", cpfResp: "" },
+    "S-2240": { dtIniCondicao: "", dtFimCondicao: "", localAmb: "1", dscSetor: "", cnpjAmb: "", dscAtivDes: "", agentes: [{ codAgNoc: "09.01.001", dscAgNoc: "" }], responsaveis: [{ cpf: "", ideOC: "4", nrOC: "", ufOC: "" }], obs: "" },
+    "S-2210": { cat: { dtAcid: "", tpAcid: "1", hrAcid: "", hrsTrabAntesAcid: "", tpCat: "1", indCatObito: false, indComunPolicia: false, codSitGeradora: "", iniciatCAT: "1", obsCAT: "", ultDiaTrab: "", houveAfast: false, codParteAting: "", lateralidade: "0", codAgntCausador: "" },
+                local: { tpLocal: "1", dscLocal: "", dscLograd: "", nrLograd: "", bairro: "", cep: "", codMunic: "", uf: "", cnpjLocal: "" },
+                atestado: { dtAtendimento: "", hrAtendimento: "", indInternacao: false, durTrat: "", indAfast: false, dscLesao: "", dscCompLesao: "", diagProvavel: "", codCID: "", observacao: "", nmEmit: "", ideOC: "1", nrOC: "", ufOC: "" } },
+  }[tipo];
+  const merge = (a: any, b: any): any => {
+    if (!b) return a;
+    if (Array.isArray(a)) return b;
+    const out: any = { ...a };
+    for (const k of Object.keys(b)) out[k] = a && typeof a[k] === "object" && a[k] !== null && !Array.isArray(a[k]) ? merge(a[k], b[k]) : b[k] ?? a?.[k];
+    return out;
+  };
+  const [emp, setEmp] = useState<string>(rec ? String(rec.funcionario_id) : "");
+  const [f, setF] = useState<any>(merge(init, rec?.dados));
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const setPath = (path: (string | number)[], v: any) => setF((old: any) => {
+    const copy = structuredClone(old);
+    let o = copy;
+    for (const k of path.slice(0, -1)) o = o[k];
+    o[path[path.length - 1]] = v;
+    return copy;
+  });
+  const inp = (path: (string | number)[], props: any = {}) => {
+    let v: any = f; for (const k of path) v = v?.[k];
+    return <Input value={v ?? ""} onChange={(e) => setPath(path, e.target.value)} {...props} />;
+  };
+  const sel = (path: (string | number)[], opts: Record<string, string>) => {
+    let v: any = f; for (const k of path) v = v?.[k];
+    return <Select value={v ?? ""} onChange={(e) => setPath(path, e.target.value)}>{Object.entries(opts).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</Select>;
+  };
+  const chk = (path: (string | number)[], label: string) => {
+    let v: any = f; for (const k of path) v = v?.[k];
+    return <label className="flex items-center gap-2 self-end pb-2"><input type="checkbox" checked={!!v} onChange={(e) => setPath(path, e.target.checked)} /> {label}</label>;
+  };
+  const ufs = Object.fromEntries([["", "—"], ...UF_LIST.map((u) => [u, u])]);
+
+  const INT_KEYS = new Set(["tpExameOcup", "resAso", "localAmb", "ideOC", "tpAcid", "tpCat", "lateralidade", "iniciatCAT", "tpLocal", "durTrat",
+    "ordExame", "indResult", "tpAval", "unMed", "utilizEPC", "utilizEPI"]);
+  function clean(v: any, key = ""): any {
+    if (Array.isArray(v)) return v.map((x) => clean(x));
+    if (v && typeof v === "object") return Object.fromEntries(Object.entries(v).filter(([, x]) => x !== "" && x !== null).map(([k, x]) => [k, clean(x, k)]));
+    if (typeof v === "string" && INT_KEYS.has(key) && v.trim() !== "") return Number(v);
+    return v;
+  }
+  async function save() {
+    setErr(null); setBusy(true);
+    const key = { "S-2220": "aso", "S-2240": "risco", "S-2210": "cat" }[tipo] as string;
+    try {
+      const dados = clean(f);
+      const body = { employee_id: Number(emp), tipo, [key]: dados };
+      if (rec) await api(`/companies/${cid}/esocial/sst/${rec.id}`, { method: "PUT", body });
+      else await api(`/companies/${cid}/esocial/sst`, { body });
+      onSaved();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  }
+
+  return (
+    <Modal open wide onClose={onClose} title={`${rec ? "Editar" : "Novo"} ${tipo} · ${SST_TIPOS[tipo]}`}>
+      <div className="space-y-3 text-sm">
+        {err && <Alert>{err}</Alert>}
+        <Field label="Trabalhador">
+          <Select value={emp} onChange={(e) => setEmp(e.target.value)}>
+            <option value="">Selecione</option>
+            {emps.map((x: any) => <option key={x.id} value={x.id}>{x.matricula} · {x.nome}</option>)}
+          </Select>
+        </Field>
+        {tipo === "S-2220" && <>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Tipo de exame">{sel(["tpExameOcup"], EXAME_OCUP)}</Field>
+            <Field label="Data do ASO">{inp(["dtAso"], { type: "date" })}</Field>
+            <Field label="Resultado">{sel(["resAso"], { "1": "Apto", "2": "Inapto" })}</Field>
+          </div>
+          <div className="font-medium text-navy-900">Exames (Tabela 27 do eSocial)</div>
+          {f.exames.map((_: any, i: number) => (
+            <div key={i} className="grid gap-3 sm:grid-cols-4">
+              <Field label="Data do exame">{inp(["exames", i, "dtExm"], { type: "date" })}</Field>
+              <Field label="Procedimento (4 dígitos, Tabela 27)">{inp(["exames", i, "procRealizado"], { maxLength: 4 })}</Field>
+              <Field label="Observação" className="sm:col-span-2">{inp(["exames", i, "obsProc"])}</Field>
+            </div>))}
+          <Button variant="secondary" onClick={() => setPath(["exames"], [...f.exames, { dtExm: f.dtAso, procRealizado: "" }])}>Adicionar exame</Button>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Médico que emitiu o ASO" className="sm:col-span-2">{inp(["nmMed"])}</Field>
+            <Field label="CRM">{inp(["nrCRM"])}</Field>
+            <Field label="UF do CRM">{sel(["ufCRM"], ufs)}</Field>
+            <Field label="Médico responsável pelo PCMSO" className="sm:col-span-2">{inp(["nmResp"])}</Field>
+            <Field label="CRM do responsável">{inp(["crmResp"])}</Field>
+            <Field label="UF">{sel(["ufCrmResp"], ufs)}</Field>
+          </div>
+        </>}
+        {tipo === "S-2240" && <>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Início da condição">{inp(["dtIniCondicao"], { type: "date" })}</Field>
+            <Field label="Fim (se encerrada)">{inp(["dtFimCondicao"], { type: "date" })}</Field>
+            <Field label="Local">{sel(["localAmb"], { "1": "Estabelecimento do próprio empregador", "2": "Estabelecimento de terceiros" })}</Field>
+            <Field label="CNPJ do local" hint="Em branco: o da empresa">{inp(["cnpjAmb"])}</Field>
+            <Field label="Setor" className="sm:col-span-2">{inp(["dscSetor"])}</Field>
+            <Field label="Atividades desempenhadas" className="sm:col-span-2">{inp(["dscAtivDes"])}</Field>
+          </div>
+          <div className="font-medium text-navy-900">Agentes nocivos (Tabela 24)</div>
+          {f.agentes.map((_: any, i: number) => (
+            <div key={i} className="grid gap-3 sm:grid-cols-4">
+              <Field label="Código" hint="09.01.001 = ausência de agente nocivo">{inp(["agentes", i, "codAgNoc"])}</Field>
+              <Field label="Descrição (quando exigida)" className="sm:col-span-3">{inp(["agentes", i, "dscAgNoc"])}</Field>
+            </div>))}
+          <Button variant="secondary" onClick={() => setPath(["agentes"], [...f.agentes, { codAgNoc: "", dscAgNoc: "" }])}>Adicionar agente</Button>
+          <div className="font-medium text-navy-900">Responsável pelos registros ambientais</div>
+          {f.responsaveis.map((_: any, i: number) => (
+            <div key={i} className="grid gap-3 sm:grid-cols-4">
+              <Field label="CPF">{inp(["responsaveis", i, "cpf"])}</Field>
+              <Field label="Conselho">{sel(["responsaveis", i, "ideOC"], { "1": "CRM", "4": "CREA", "9": "Outros" })}</Field>
+              <Field label="Número no conselho">{inp(["responsaveis", i, "nrOC"])}</Field>
+              <Field label="UF">{sel(["responsaveis", i, "ufOC"], ufs)}</Field>
+            </div>))}
+          <Field label="Observação">{inp(["obs"])}</Field>
+        </>}
+        {tipo === "S-2210" && <>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Data do acidente">{inp(["cat", "dtAcid"], { type: "date" })}</Field>
+            <Field label="Hora (HHMM)">{inp(["cat", "hrAcid"], { maxLength: 4 })}</Field>
+            <Field label="Horas trabalhadas antes (HHMM)">{inp(["cat", "hrsTrabAntesAcid"], { maxLength: 4 })}</Field>
+            <Field label="Tipo de acidente">{sel(["cat", "tpAcid"], { "1": "Típico", "2": "Doença", "3": "Trajeto" })}</Field>
+            <Field label="Tipo de CAT">{sel(["cat", "tpCat"], { "1": "Inicial", "2": "Reabertura", "3": "Comunicação de óbito" })}</Field>
+            <Field label="Situação geradora (Tabela 16, 9 dígitos)">{inp(["cat", "codSitGeradora"], { maxLength: 9 })}</Field>
+            <Field label="Parte atingida (Tabela 13)">{inp(["cat", "codParteAting"], { maxLength: 9 })}</Field>
+            <Field label="Lateralidade">{sel(["cat", "lateralidade"], { "0": "Não aplicável", "1": "Esquerda", "2": "Direita", "3": "Ambas" })}</Field>
+            <Field label="Agente causador (Tabela 14/15)">{inp(["cat", "codAgntCausador"], { maxLength: 9 })}</Field>
+            <Field label="Último dia trabalhado">{inp(["cat", "ultDiaTrab"], { type: "date" })}</Field>
+            {chk(["cat", "houveAfast"], "Houve afastamento")}
+            {chk(["cat", "indComunPolicia"], "Comunicado à polícia")}
+            {chk(["cat", "indCatObito"], "Houve óbito")}
+            {f.cat.indCatObito && <Field label="Data do óbito">{inp(["cat", "dtObito"], { type: "date" })}</Field>}
+            <Field label="Observação" className="sm:col-span-4">{inp(["cat", "obsCAT"])}</Field>
+          </div>
+          <div className="font-medium text-navy-900">Local do acidente</div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Tipo de local">{sel(["local", "tpLocal"], { "1": "Estabelecimento do empregador no Brasil", "3": "Estabelecimento de terceiros", "4": "Via pública", "5": "Área rural", "9": "Outros" })}</Field>
+            <Field label="Logradouro" className="sm:col-span-2">{inp(["local", "dscLograd"])}</Field>
+            <Field label="Número">{inp(["local", "nrLograd"])}</Field>
+            <Field label="Bairro">{inp(["local", "bairro"])}</Field>
+            <Field label="CEP">{inp(["local", "cep"], { maxLength: 8 })}</Field>
+            <Field label="Município (IBGE)">{inp(["local", "codMunic"], { maxLength: 7 })}</Field>
+            <Field label="UF">{sel(["local", "uf"], ufs)}</Field>
+            <Field label="CNPJ do local (estabelecimento)">{inp(["local", "cnpjLocal"])}</Field>
+          </div>
+          <div className="font-medium text-navy-900">Atestado médico</div>
+          <div className="grid gap-3 sm:grid-cols-4">
+            <Field label="Data do atendimento">{inp(["atestado", "dtAtendimento"], { type: "date" })}</Field>
+            <Field label="Hora (HHMM)">{inp(["atestado", "hrAtendimento"], { maxLength: 4 })}</Field>
+            <Field label="Duração do tratamento (dias)">{inp(["atestado", "durTrat"], { inputMode: "numeric" })}</Field>
+            <Field label="CID (ex.: S610)">{inp(["atestado", "codCID"], { maxLength: 4 })}</Field>
+            <Field label="Natureza da lesão (Tabela 17)">{inp(["atestado", "dscLesao"], { maxLength: 9 })}</Field>
+            <Field label="Diagnóstico provável" className="sm:col-span-3">{inp(["atestado", "diagProvavel"])}</Field>
+            {chk(["atestado", "indInternacao"], "Houve internação")}
+            {chk(["atestado", "indAfast"], "Afastamento indicado")}
+            <Field label="Médico emitente" className="sm:col-span-2">{inp(["atestado", "nmEmit"])}</Field>
+            <Field label="Conselho">{sel(["atestado", "ideOC"], { "1": "CRM", "2": "CRO", "3": "RMS" })}</Field>
+            <Field label="Número no conselho">{inp(["atestado", "nrOC"])}</Field>
+            <Field label="UF">{sel(["atestado", "ufOC"], ufs)}</Field>
+          </div>
+        </>}
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancelar</Button><Button loading={busy} disabled={!emp} onClick={save}>Salvar</Button></div>
+      </div>
+    </Modal>
   );
 }

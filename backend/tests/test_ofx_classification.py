@@ -204,3 +204,111 @@ def test_edit_blocked_in_closed_period(admin, company):
     assert r.status_code == 409 and "encerrado" in r.json()["detail"]
     t = next(t for t in _txs(admin, company) if t["id"] == pix["id"])
     assert t["contabilizacao"]["account_id"] == k["despesa_honorarios_contabeis"]["id"]
+
+
+def test_purge_statement_transactions(admin, company):
+    """Excluir as movimentações do extrato: estorna os lançamentos gerados, mantém as baixas e permite importar de novo."""
+    from tests.test_finance import _party, _title
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    ba = _bank(admin, company)
+    _upload(admin, company, "itau_sgml.ofx")
+    txs = {t["descricao"]: t for t in _txs(admin, company)}
+    pix = next(t for d, t in txs.items() if d.startswith("PIX ENVIADO"))
+    r = admin.post(f"{c}/bank-transactions/{pix['id']}/approve", json={"account_id": k["despesa_honorarios_contabeis"]["id"]})
+    gerado = r.json()["lancamento_id"]
+    cli = _party(admin, company, "CLIENTE", "Cliente Alfa")
+    t = _title(admin, company, kind="RECEBER", party_id=cli["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+               due_date="2026-01-05", description="Serviços de dezembro")[0]
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "QUITADO"  # baixado automaticamente pelo extrato
+
+    prev = admin.get(f"{c}/bank-transactions/purge-preview", params={"bank_account_id": ba["id"]}).json()
+    assert prev["movimentacoes"] == 6 and prev["importacoes"] == 1
+    assert prev["lancamentos_do_extrato"] == 1 and prev["baixas_e_pagamentos"] == 1
+
+    body = {"bank_account_id": ba["id"], "motivo": "Lançamentos em duplicidade", "confirmacao": "excluir errado"}
+    r = admin.post(f"{c}/bank-transactions/purge", json=body)
+    assert r.status_code == 422 and "EXCLUIR" in r.json()["detail"]
+    assert len(_txs(admin, company)) == 6
+
+    r = admin.post(f"{c}/bank-transactions/purge", json={**body, "confirmacao": "EXCLUIR"})
+    assert r.status_code == 200, r.text
+    assert r.json() == {"movimentacoes": 6, "importacoes": 1, "lancamentos_estornados": 1, "baixas_mantidas": 1,
+                        "conciliacoes_desfeitas": 1}
+    assert _txs(admin, company) == [] and admin.get(f"{c}/ofx-imports").json() == []
+    assert admin.get(f"{c}/entries/{gerado}").json()["status"] == "ESTORNADO"  # estornado, nunca apagado
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "QUITADO"  # a baixa continua valendo
+    assert admin.post(f"{c}/bank-transactions/purge", json={**body, "confirmacao": "EXCLUIR"}).status_code == 409
+
+    # o mesmo extrato pode ser importado de novo; a baixa mantida pode ser conciliada com a movimentação
+    assert _upload(admin, company, "itau_sgml.ofx")["extratos"][0]["importadas"] == 6
+    rec2 = next(x for x in _txs(admin, company) if x["descricao"] == "PIX RECEBIDO CLIENTE ALFA SERVICOS")
+    assert rec2["status"] == "PENDENTE"
+    admin.post(f"{c}/bank-accounts/{ba['id']}/reconciliation/auto")
+    rec2 = next(x for x in _txs(admin, company) if x["descricao"] == "PIX RECEBIDO CLIENTE ALFA SERVICOS")
+    assert rec2["status"] == "CONCILIADO"
+
+    # estornando também as baixas: o título volta a ficar em aberto
+    r = admin.post(f"{c}/bank-transactions/purge", json={"motivo": "Refazer tudo", "confirmacao": "EXCLUIR", "estornar_baixas": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["conciliacoes_desfeitas"] == 1 and r.json()["lancamentos_estornados"] == 0
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "QUITADO"  # conciliação com baixa já existente: a baixa fica
+
+
+def test_purge_can_reverse_settlements_made_from_statement(admin, company):
+    from tests.test_finance import _party, _title
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    _bank(admin, company)
+    _upload(admin, company, "itau_sgml.ofx")
+    cli = _party(admin, company, "CLIENTE", "Cliente Alfa")
+    t = _title(admin, company, kind="RECEBER", party_id=cli["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+               due_date="2026-01-05")[0]
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "QUITADO"
+    r = admin.post(f"{c}/bank-transactions/purge", json={"motivo": "Refazer tudo", "confirmacao": "EXCLUIR", "estornar_baixas": True})
+    assert r.status_code == 200, r.text
+    assert r.json()["lancamentos_estornados"] == 1 and r.json()["baixas_mantidas"] == 0
+    assert admin.get(f"{c}/titles/{t['id']}").json()["status"] == "ABERTO"
+
+
+
+def test_statement_settles_open_titles_automatically(admin, company):
+    """Movimentação do extrato com o mesmo valor de um título em aberto: baixa automática, sem lançar receita/despesa."""
+    from tests.test_finance import _party, _title
+    c = f"/api/companies/{company}"
+    k = accounts_by_key(admin, company)
+    _bank(admin, company)
+    alfa = _party(admin, company, "CLIENTE", "Cliente Alfa Serviços", document="11222333000181")
+    gama = _party(admin, company, "CLIENTE", "Cliente Gama")
+    enel = _party(admin, company, "FORNECEDOR", "Enel Distribuição São Paulo")
+    tg = _title(admin, company, kind="RECEBER", party_id=gama["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+                due_date="2026-01-06")[0]
+    ta = _title(admin, company, kind="RECEBER", party_id=alfa["id"], account_id=k["receita_servicos"]["id"], amount="5000",
+                due_date="2026-01-08")[0]
+    te = _title(admin, company, kind="PAGAR", party_id=enel["id"], account_id=k["despesa_servicos_terceiros"]["id"],
+                amount="350.45", due_date="2026-01-12")[0]
+    res = _upload(admin, company, "itau_sgml.ofx")
+    assert res["extratos"][0]["titulos_baixados"] == 2
+    # dois títulos de 5.000: o nome do cliente na descrição do extrato decide
+    assert admin.get(f"{c}/titles/{ta['id']}").json()["status"] == "QUITADO"
+    assert admin.get(f"{c}/titles/{tg['id']}").json()["status"] == "ABERTO"
+    assert admin.get(f"{c}/titles/{te['id']}").json()["status"] == "QUITADO"
+    txs = {t["descricao"]: t for t in _txs(admin, company)}
+    rec = txs["PIX RECEBIDO CLIENTE ALFA SERVICOS"]
+    assert rec["status"] == "CONTABILIZADO" and rec["contabilizacao"]["origem"] == "FINANCEIRO"
+
+    lst = admin.get(f"{c}/titles", params={"kind": "RECEBER", "status": "QUITADO"}).json()
+    assert lst["contagem"]["QUITADO"] == 1 and lst["contagem"]["EM_ABERTO"] == 1
+    assert lst["itens"][0]["ultima_baixa"] == {"data": "2026-01-05", "pelo_extrato": True}
+
+    # movimentação já classificada como despesa e título lançado depois: só com "incluir classificadas"
+    pix = txs["PIX ENVIADO JOAO DA SILVA ME"]
+    gerado = admin.post(f"{c}/bank-transactions/{pix['id']}/approve", json={"account_id": k["despesa_honorarios_contabeis"]["id"]}).json()["lancamento_id"]
+    joao = _party(admin, company, "FORNECEDOR", "João da Silva ME")
+    tj = _title(admin, company, kind="PAGAR", party_id=joao["id"], account_id=k["despesa_honorarios_contabeis"]["id"],
+                amount="180.00", due_date="2026-01-25")[0]
+    assert admin.get(f"{c}/titles/{tj['id']}").json()["status"] == "ABERTO"
+    r = admin.post(f"{c}/titles/auto-settle", json={"incluir_classificadas": True}).json()
+    assert r == {"baixados": 1, "substituidos": 1, "recebimentos": 0, "pagamentos": 1}
+    assert admin.get(f"{c}/titles/{tj['id']}").json()["status"] == "QUITADO"
+    assert admin.get(f"{c}/entries/{gerado}").json()["status"] == "ESTORNADO"  # a despesa não fica em dobro
