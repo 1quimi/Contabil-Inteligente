@@ -963,7 +963,8 @@ def payroll_history(db: Session, company: Company, period: str | None) -> dict:
         w = workers.setdefault(key, {"nome": emp.name if emp else (info.get("nome") or "Trabalhador sem cadastro no sistema"),
                                      "cpf": (key[:3] + ".***.***-" + key[-2:]) if len(key) == 11 else None,
                                      "funcionario_id": emp.id if emp else None, "demonstrativos": [], "pagamentos": [],
-                                     "proventos": Decimal("0"), "descontos": Decimal("0")})
+                                     "proventos": Decimal("0"), "descontos": Decimal("0"),
+                                     "sem_classificacao": Decimal("0"), "categoria": None})
         if info["tipo"] == "S-1200":
             for dm in info.get("demonstrativos") or []:
                 itens = []
@@ -975,6 +976,9 @@ def payroll_history(db: Session, company: Company, period: str | None) -> dict:
                         w["proventos"] += v
                     elif tp == "2":
                         w["descontos"] += v
+                    elif tp is None:
+                        w["sem_classificacao"] += v
+                w["categoria"] = w["categoria"] or dm.get("categoria")
                 w["demonstrativos"].append({"id": dm.get("id"), "itens": itens, "recibo": r.receipt})
         else:
             w["pagamentos"] += [{**p, "liquido": D.dec(p.get("liquido"))} for p in info.get("pagamentos") or []]

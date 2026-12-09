@@ -403,10 +403,14 @@ def import_apply(ctx: CompanyCtx = Depends(require("esocial.gerar"))):
     return res
 
 
+class RegistrationsIn(BaseModel):
+    nomes: dict[str, str] = {}  # CPF -> nome, para sócios cuja folha não trouxe o nome
+
+
 @router.post(P + "/import/registrations")
-def import_registrations(ctx: CompanyCtx = Depends(require("folha.editar"))):
+def import_registrations(body: RegistrationsIn | None = None, ctx: CompanyCtx = Depends(require("folha.editar"))):
     from app.services.payroll_import import complete_registrations
-    res = complete_registrations(ctx.db, ctx.company, ctx.user)
+    res = complete_registrations(ctx.db, ctx.company, ctx.user, (body.nomes if body else None))
     ctx.db.commit()
     return res
 

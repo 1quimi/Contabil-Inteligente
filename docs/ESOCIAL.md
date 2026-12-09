@@ -103,6 +103,11 @@ O que a busca consulta (aprendido com respostas reais do eSocial em produção, 
   acabarem: os sócios e funcionários dos meses recentes já podem ser importados no primeiro dia.
 - A admissão (S-2200) só vem se foi enviada dentro do período pesquisado. Sócios são cadastrados pela folha (S-1200);
   empregados admitidos antes do período precisam do XML da admissão ou de um período que alcance o mês da admissão.
+- O S-1200 só traz o nome do trabalhador quando não há S-2200/S-2300 enviado. Sem o nome, o sistema procura o CPF nos
+  dados do escritório (cadastro em outra empresa, responsável pela empresa, clientes e fornecedores, histórico do extrato
+  "NOME - 000.000.000-00") e anota a origem no cadastro; se não achar, pede o nome na tela do histórico das folhas.
+- Sem o S-1010 (rubricas) da empresa, os valores da folha aparecem "sem classificação" e o pró-labore do sócio é
+  estimado pela maior rubrica, com aviso no cadastro. Importar o XML do S-1010 do sistema anterior classifica tudo.
 
 A busca é feita em etapas: usa os acessos do dia, fica "Aguardando o próximo dia" e continua sozinha no próximo dia
 permitido (com o sistema aberto; se ele foi fechado no meio, continua ao abrir). Pode ser cancelada; o que já foi

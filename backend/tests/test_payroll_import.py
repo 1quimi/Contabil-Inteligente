@@ -120,3 +120,70 @@ def test_employee_without_admission_is_reported_not_invented(admin, company):
     assert res["cadastros"]["faltam_admissoes"] == 1
     assert any("529.***.***-25" in a and "S-2200" in a for a in res["cadastros"]["avisos"])
     assert [e["nome"] for e in admin.get(f"/api/companies/{z}/employees").json()] == ["Carlos Sócio"]
+
+
+OTHER_CPF = "11144477735"  # sócio que não está cadastrado em nenhuma empresa do escritório
+
+
+def _partner_payroll_like_user(source: dict[str, str], cnpj: str, cpf: str = OTHER_CPF) -> dict[str, str]:
+    """Só o S-1200 do sócio, como o usuário importou: sem nome (quem tem S-2300 enviado não tem infoComplem) e com
+    rubricas da tabela do sistema anterior, cujo S-1010 não foi importado."""
+    import re
+    out = {}
+    for i, x in _retarget(source, cnpj).items():
+        if "evtRemun" in x and "39053344705" in x:
+            x = re.sub(r"<infoComplem>.*?</infoComplem>", "", x, flags=re.S)
+            x = re.sub(r"<ideTabRubr>[^<]*</ideTabRubr>", "<ideTabRubr>ANTIGA</ideTabRubr>", x)
+            out[i] = x.replace("<cpfTrab>39053344705</cpfTrab>", f"<cpfTrab>{cpf}</cpfTrab>")
+    assert len(out) == 1 and "nmTrab" not in next(iter(out.values()))
+    return out
+
+
+def test_partner_without_name_in_payroll_found_by_cpf_in_office_statement(admin, company):
+    """Caso do usuário: S-1200 de sócio sem nome e sem as rubricas cadastradas. O nome vem do extrato de outra empresa do
+    escritório ("NOME - CPF" no histórico) e o pró-labore é estimado pela maior rubrica, avisando."""
+    from tests.conftest import ofx
+    source, _ = _source(admin, company)
+    c = f"/api/companies/{company}"
+    admin.post(f"{c}/bank-accounts", json={"bank_code": "341", "agency": "1234", "account_number": "567890"})
+    data = ofx("itau_sgml.ofx").replace(b"PIX RECEBIDO CLIENTE ALFA SERVICOS",
+                                        b"Transf Pix enviada - JOAO SOCIO DA SILVA - 111.444.777-35")
+    assert admin.post(f"{c}/ofx-imports", files={"file": ("x.ofx", data)}).status_code in (200, 201)
+    z = create_company(admin, cnpj=CNPJ_C, razao_social="Empresa C Ltda")
+    _upload(admin, z, _partner_payroll_like_user(source, CNPJ_C))
+    res = admin.post(f"/api/companies/{z}/esocial/import/apply").json()
+    assert res["cadastros"]["socios_cadastrados"] == 1 and not res["cadastros"]["sem_nome"]
+    emps = admin.get(f"/api/companies/{z}/employees").json()
+    assert [e["nome"] for e in emps] == ["JOAO SOCIO DA SILVA"]
+    socio = admin.get(f"/api/companies/{z}/employees/{emps[0]['id']}").json()
+    assert socio["tipo"] == "SOCIO" and Decimal(socio["salario"]) == Decimal("5000")
+    assert "extrato bancário" in socio["observacoes"] and "estimado pela maior rubrica" in socio["observacoes"]
+    w = admin.get(f"/api/companies/{z}/esocial/import/payrolls").json()["trabalhadores"][0]
+    assert w["funcionario_id"] == emps[0]["id"] and w["categoria"] == "723"
+    assert Decimal(w["proventos"]) == 0 and Decimal(w["sem_classificacao"]) > 5000
+
+
+def test_partner_without_name_anywhere_is_registered_with_typed_name(admin, company):
+    source, _ = _source(admin, company)
+    z = create_company(admin, cnpj=CNPJ_C, razao_social="Empresa C Ltda")
+    _upload(admin, z, _partner_payroll_like_user(source, CNPJ_C))
+    res = admin.post(f"/api/companies/{z}/esocial/import/apply").json()["cadastros"]
+    assert res["socios_cadastrados"] == 0 and admin.get(f"/api/companies/{z}/employees").json() == []
+    assert [(s["cpf"], s["cpf_mascarado"], Decimal(s["pro_labore"])) for s in res["sem_nome"]] == \
+        [(OTHER_CPF, "111.***.***-35", Decimal("5000"))]
+    assert any("111.***.***-35" in a and "nome" in a for a in res["avisos"])
+    r = admin.post(f"/api/companies/{z}/esocial/import/registrations", json={"nomes": {"111.444.777-35": "João Sócio"}})
+    assert r.status_code == 200 and r.json()["socios_cadastrados"] == 1 and not r.json()["sem_nome"]
+    emp = admin.get(f"/api/companies/{z}/employees").json()
+    assert [e["nome"] for e in emp] == ["João Sócio"]
+
+
+def test_partner_without_name_takes_registration_from_another_office_company(admin, company):
+    source, _ = _source(admin, company)
+    z = create_company(admin, cnpj=CNPJ_C, razao_social="Empresa C Ltda")
+    _upload(admin, z, _partner_payroll_like_user(source, CNPJ_C, cpf="39053344705"))
+    res = admin.post(f"/api/companies/{z}/esocial/import/apply").json()["cadastros"]
+    assert res["socios_cadastrados"] == 1
+    emp = admin.get(f"/api/companies/{z}/employees").json()[0]
+    socio = admin.get(f"/api/companies/{z}/employees/{emp['id']}").json()
+    assert socio["nome"] == "Carlos Sócio" and socio["nascimento"] == "1980-02-03" and "cadastro na empresa" in socio["observacoes"]

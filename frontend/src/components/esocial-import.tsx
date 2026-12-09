@@ -237,6 +237,7 @@ function cadMsg(c: any): string {
   if (c.socios_cadastrados) parts.push(`${c.socios_cadastrados} sócio(s)/diretor(es) cadastrado(s) pelas folhas`);
   if (c.cadastros_completados) parts.push(`${c.cadastros_completados} cadastro(s) completado(s)`);
   if (c.folhas_vinculadas) parts.push(`${c.folhas_vinculadas} folha(s) ligada(s) ao cadastro`);
+  if (c.sem_nome?.length) parts.push(`falta o nome de ${c.sem_nome.length} sócio(s)/diretor(es): digite-o em "Aproveitar cadastros das folhas", no histórico abaixo`);
   return parts.length ? ` ${parts.join("; ")}.` : "";
 }
 
@@ -246,18 +247,22 @@ function Payrolls({ cid, onOpen }: { cid: number; onOpen: (w: any) => void }) {
   const [res, setRes] = useState<any | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [nomes, setNomes] = useState<Record<string, string>>({});
   const d = useData<any>(() => api(`/companies/${cid}/esocial/import/payrolls`, { query: { periodo: per } }), [cid, per]);
   if (!d.data?.periodos.length) return null;
-  async function registrations() {
+  async function registrations(body?: { nomes: Record<string, string> }) {
     setErr(null); setRes(null); setBusy(true);
     try {
-      setRes(await api(`/companies/${cid}/esocial/import/registrations`, { method: "POST" }));
+      setRes(await api(`/companies/${cid}/esocial/import/registrations`, { method: "POST", body: body || {} }));
+      setNomes({});
       d.refresh();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
+  const semClassif = d.data.trabalhadores.some((w: any) => Number(w.sem_classificacao) > 0);
+  const semCadastro = d.data.trabalhadores.some((w: any) => !w.funcionario_id && w.demonstrativos.length);
   return (
     <Card title="Folhas já enviadas ao eSocial (histórico importado)" actions={<div className="flex items-center gap-2">
-      {can("folha.editar") && <Button variant="secondary" loading={busy} onClick={registrations}>Aproveitar cadastros das folhas</Button>}
+      {can("folha.editar") && <Button variant="secondary" loading={busy} onClick={() => registrations()}>Aproveitar cadastros das folhas</Button>}
       <Select value={d.data.periodo || ""} onChange={(e) => setPer(e.target.value)} className="w-36">
         {d.data.periodos.map((p: string) => <option key={p} value={p}>{p}</option>)}
       </Select></div>}>
@@ -266,8 +271,24 @@ function Payrolls({ cid, onOpen }: { cid: number; onOpen: (w: any) => void }) {
         <div className="mb-3 space-y-2">
           <Alert tone="green">{cadMsg(res).trim() || "Nenhum cadastro novo: os trabalhadores das folhas já estão cadastrados e completos."}</Alert>
           {res.avisos?.length > 0 && <Alert tone="amber"><ul className="list-disc pl-4">{res.avisos.map((a: string, i: number) => <li key={i}>{a}</li>)}</ul></Alert>}
+          {res.sem_nome?.length > 0 && (
+            <form className="space-y-2 rounded border border-slate-200 p-3" onSubmit={(e) => { e.preventDefault(); registrations({ nomes }); }}>
+              <div className="text-sm font-medium">Nome dos sócios/diretores que a folha não trouxe</div>
+              {res.sem_nome.map((s: any) => (
+                <Field key={s.cpf} label={`CPF ${s.cpf_mascarado} · ${s.categoria} · folha de ${s.periodo}${Number(s.pro_labore) ? ` · ${money(s.pro_labore)}` : ""}`}>
+                  <Input required value={nomes[s.cpf] || ""} onChange={(e) => setNomes({ ...nomes, [s.cpf]: e.target.value })} placeholder="Nome completo" />
+                </Field>
+              ))}
+              <Button type="submit" loading={busy}>Cadastrar</Button>
+            </form>
+          )}
         </div>
       )}
+      {semClassif && <Alert tone="amber">Há rubricas nestas folhas sem cadastro no sistema (evento S-1010 da empresa não importado), por isso
+        aparecem como "sem classificação" e não somam em proventos nem descontos. Importe o XML das rubricas (S-1010) do sistema anterior em
+        "Enviar arquivos XML" (acima) e os valores passam a ser classificados. Enquanto isso, o pró-labore de sócio é estimado pela maior rubrica da folha.</Alert>}
+      {semCadastro && !res && can("folha.editar") && <Alert tone="blue">Há trabalhador sem cadastro nestas folhas. Clique em "Aproveitar cadastros
+        das folhas" para cadastrar sócios e diretores.</Alert>}
       <p className="mb-2 text-xs text-slate-500">Valores exatamente como foram enviados ao eSocial pelo sistema anterior; não são recalculados nem contabilizados.
         Eles servem para cadastrar sócios e diretores (com nome, nascimento e pró-labore informados nas folhas), completar cadastros, repetir a folha
         anterior em um novo cálculo e compor a folha dos últimos 12 meses no Fator R.</p>
@@ -277,7 +298,8 @@ function Payrolls({ cid, onOpen }: { cid: number; onOpen: (w: any) => void }) {
           <tbody>{d.data.trabalhadores.map((w: any, i: number) => (
             <tr key={i}>
               <td className={td}>{w.nome}<div className="text-xs text-slate-500">{w.cpf}</div></td>
-              <td className={td + " text-right"}>{w.demonstrativos.length ? money(w.proventos) : "—"}</td>
+              <td className={td + " text-right"}>{w.demonstrativos.length ? money(w.proventos) : "—"}
+                {Number(w.sem_classificacao) > 0 && <div className="text-xs text-amber-700">{money(w.sem_classificacao)} sem classificação</div>}</td>
               <td className={td + " text-right"}>{w.demonstrativos.length ? money(w.descontos) : "—"}</td>
               <td className={td + " text-right"}>{w.pagamentos.length ? money(w.pagamentos.reduce((s: number, p: any) => s + Number(p.liquido || 0), 0)) : "—"}</td>
               <td className={td + " text-right"}><button className="text-navy-700 hover:underline" onClick={() => onOpen(w)}>Detalhes</button></td>
@@ -298,7 +320,7 @@ function PayrollDetail({ w, onClose }: { w: any; onClose: () => void }) {
             <Table>
               <thead><tr><th className={th}>Rubrica</th><th className={th}>Tipo</th><th className={th + " text-right"}>Qtd.</th><th className={th + " text-right"}>Valor</th></tr></thead>
               <tbody>{dm.itens.map((it: any, i: number) => (
-                <tr key={i}><td className={td}>{it.codigo} · {it.descricao}</td><td className={td}>{it.tipo === "1" ? "Provento" : it.tipo === "2" ? "Desconto" : "Informativa"}</td>
+                <tr key={i}><td className={td}>{it.codigo} · {it.descricao}</td><td className={td}>{it.tipo === "1" ? "Provento" : it.tipo === "2" ? "Desconto" : it.tipo ? "Informativa" : "Sem cadastro (S-1010)"}</td>
                   <td className={td + " text-right"}>{it.quantidade || ""}</td><td className={td + " text-right"}>{money(it.valor)}</td></tr>))}</tbody>
             </Table>
           </div>
