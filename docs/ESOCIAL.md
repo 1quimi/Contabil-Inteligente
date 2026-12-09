@@ -88,7 +88,21 @@ Regras do serviço de download (Manual de Orientação do Desenvolvedor, seçõe
 - cada empregador tem no máximo 10 acessos por dia, somando consultas e downloads (configurável em
   `CI_ESOCIAL_DOWNLOAD_DAILY_LIMIT`);
 - uma solicitação por vez; até 50 identificadores por consulta e 50 eventos por download;
-- a data final da consulta fica pelo menos uma hora antes do momento atual.
+- a data final da consulta fica pelo menos uma hora antes do momento atual;
+- cada consulta cobre no máximo 31 dias (código 410).
+
+O que a busca consulta (aprendido com respostas reais do eSocial em produção, dezembro de 2026):
+- **Tabelas**: só o S-1000, e só se ainda não foi baixado. S-1005, S-1010 e S-1020 voltam com 402 ("Solicitação
+  inválida") sem a chave de cada item (código da rubrica, da lotação...), que o sistema não conhece; esses vêm pelos
+  arquivos XML do sistema anterior.
+- **Sócios e funcionários**: o eSocial só lista eventos de trabalhador pelo CPF (a consulta do empregador recusa
+  S-1200/S-1210 com 402). A busca usa os CPFs já cadastrados, os de eventos já baixados e os que o usuário marca entre
+  as sugestões (CPFs que aparecem no extrato bancário, em clientes/fornecedores pessoa física e o do responsável pela
+  empresa) ou digita. Sem nenhum CPF a busca não começa, para não gastar acessos. É uma consulta por CPF e por mês de
+  recebimento, do mês mais recente para o mais antigo, e o que foi achado é baixado antes de os acessos do dia
+  acabarem: os sócios e funcionários dos meses recentes já podem ser importados no primeiro dia.
+- A admissão (S-2200) só vem se foi enviada dentro do período pesquisado. Sócios são cadastrados pela folha (S-1200);
+  empregados admitidos antes do período precisam do XML da admissão ou de um período que alcance o mês da admissão.
 
 A busca é feita em etapas: usa os acessos do dia, fica "Aguardando o próximo dia" e continua sozinha no próximo dia
 permitido (com o sistema aberto; se ele foi fechado no meio, continua ao abrir). Pode ser cancelada; o que já foi

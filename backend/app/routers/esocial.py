@@ -342,6 +342,12 @@ def import_fetch(body: FetchIn, ctx: CompanyCtx = Depends(require("esocial.envia
     return job_out(job)
 
 
+@router.get(P + "/import/cpf-suggestions")
+def import_cpf_suggestions(ctx: CompanyCtx = Depends(require("esocial.enviar"))):
+    """CPFs que o sistema já conhece (extrato, cadastros, responsável) e ainda não são consultados sozinhos."""
+    return {"automaticos": len(imp.known_cpfs(ctx.db, ctx.company)), "sugestoes": imp.cpf_suggestions(ctx.db, ctx.company)}
+
+
 @router.get(P + "/import/jobs")
 def import_jobs(ctx: CompanyCtx = Depends(require("esocial.ver"))):
     rows = ctx.db.scalars(select(ESocialImportJob).where(ESocialImportJob.company_id == ctx.company_id)

@@ -84,22 +84,39 @@ export function ImportTab({ cid, onImported }: { cid: number; onImported: () => 
   );
 }
 
+function monthsBetween(a: string, b: string) {
+  const [y1, m1] = a.split("-").map(Number); const [y2, m2] = b.split("-").map(Number);
+  return Number.isFinite(y1 + m1 + y2 + m2) ? Math.max(0, (y2 - y1) * 12 + (m2 - m1) + 1) : 0;
+}
+
+function fmtCpf(c: string) { return `${c.slice(0, 3)}.${c.slice(3, 6)}.${c.slice(6, 9)}-${c.slice(9)}`; }
+
 function Fetch({ cid, running, onStarted }: { cid: number; running: any; onStarted: () => void }) {
   const now = new Date();
-  const [f, setF] = useState({ ambiente: "1", inicio: ym(new Date(now.getFullYear() - 1, now.getMonth(), 1)), fim: ym(now),
+  const [f, setF] = useState({ ambiente: "1", inicio: ym(new Date(now.getFullYear(), now.getMonth() - 3, 1)), fim: ym(now),
     tabelas: true, trabalhadores: true, cpfs: "" });
+  const [marked, setMarked] = useState<string[]>([]);
+  const sug = useData<any>(() => api(`/companies/${cid}/esocial/import/cpf-suggestions`), [cid]);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const typed = f.cpfs.split(/[\s,;]+/).map((c) => c.replace(/\D/g, "")).filter((c) => c.length === 11);
+  const nCpfs = (sug.data?.automaticos || 0) + new Set([...marked, ...typed]).size;
+  // uma consulta por CPF e por mês (o eSocial aceita no máximo 31 dias por consulta), mais o mês seguinte ao "até"
+  const nextMonth = (() => { const [y, m] = f.fim.split("-").map(Number); return ym(new Date(y, m, 1)); })();
+  const meses = monthsBetween(f.inicio, nextMonth < ym(now) ? nextMonth : ym(now));
+  const acessos = (f.trabalhadores ? nCpfs * meses : 0) + (f.tabelas ? 1 : 0) + (f.trabalhadores && nCpfs ? Math.ceil(nCpfs * meses / 8) : 0);
   async function go() {
     setErr(null); setBusy(true);
     try {
-      await api(`/companies/${cid}/esocial/import/fetch`, { body: { ...f, periodicos: f.trabalhadores, ambiente: Number(f.ambiente), cpfs: f.cpfs.split(/[\s,;]+/).filter(Boolean) } });
+      await api(`/companies/${cid}/esocial/import/fetch`, { body: { ...f, periodicos: f.trabalhadores, ambiente: Number(f.ambiente),
+        cpfs: [...new Set([...marked, ...typed])] } });
       onStarted();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
   const chk = (k: "tabelas" | "trabalhadores", l: string) => (
     <label className="flex items-center gap-2"><input type="checkbox" checked={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.checked })} /> {l}</label>
   );
+  const toggle = (c: string) => setMarked(marked.includes(c) ? marked.filter((x) => x !== c) : [...marked, c]);
   return (
     <Card title="Buscar no eSocial">
       <div className="space-y-3 text-sm">
@@ -111,13 +128,36 @@ function Fetch({ cid, running, onStarted }: { cid: number; running: any; onStart
           <Field label="Até (AAAA-MM)"><Input value={f.fim} onChange={(e) => setF({ ...f, fim: e.target.value })} /></Field>
         </div>
         <div className="flex flex-wrap gap-4">
-          {chk("tabelas", "Tabelas (empregador, rubricas, lotação)")}{chk("trabalhadores", "Funcionários: admissões, alterações, afastamentos, desligamentos, folhas e pagamentos")}
+          {chk("tabelas", "Informações do empregador (S-1000)")}{chk("trabalhadores", "Sócios e funcionários: folhas, pagamentos, admissões, alterações, afastamentos e desligamentos")}
         </div>
-        {f.trabalhadores && <Field label="CPFs de outros trabalhadores (opcional)" hint="O eSocial só devolve eventos de funcionário pelo CPF. Os CPFs já cadastrados são consultados sozinhos; sem nenhum, o sistema procura os funcionários pela folha do último mês. Informe aqui quem não estiver nessa folha (por exemplo, ex-funcionários).">
-          <Textarea rows={2} value={f.cpfs} onChange={(e) => setF({ ...f, cpfs: e.target.value })} placeholder="Um por linha" /></Field>}
-        <p className="text-xs text-slate-500">Regras do eSocial: o download não funciona do dia 1 ao dia 7 de cada mês e cada empresa tem 10 acessos por dia.
-          A busca respeita isso sozinha: usa os acessos do dia, pausa e continua no próximo dia permitido, com o sistema aberto. Nada é duplicado.</p>
-        <div className="flex justify-end"><Button disabled={!!running} loading={busy} onClick={go}><Download size={16} /> {running ? (running.situacao === "PAUSADA" ? "Busca aguardando" : "Busca em andamento") : "Buscar"}</Button></div>
+        {f.trabalhadores && (
+          <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+            <p className="font-medium">De quem buscar?</p>
+            <p className="text-slate-600">O eSocial só entrega os eventos de sócios e funcionários consultando pelo CPF de cada um.
+              {sug.data?.automaticos ? ` ${sug.data.automaticos} CPF(s) já cadastrados entram sozinhos.` : " O sistema ainda não tem nenhum CPF de sócio ou funcionário."}</p>
+            {sug.data?.sugestoes?.length > 0 && (
+              <div>
+                <p className="mb-1 text-slate-600">CPFs que o sistema já conhece. Marque os de quem recebe pró-labore ou salário na empresa:</p>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  {sug.data.sugestoes.map((s: any) => (
+                    <label key={s.cpf} className="flex items-start gap-2 rounded px-1 hover:bg-slate-50">
+                      <input type="checkbox" className="mt-1" checked={marked.includes(s.cpf)} onChange={() => toggle(s.cpf)} />
+                      <span><b>{s.nome || "Sem nome"}</b> · {fmtCpf(s.cpf)}<br />
+                        <span className="text-xs text-slate-500">{s.origens.join(", ")}{s.pagamentos ? ` · ${s.pagamentos} pagamento(s) da empresa` : ""}</span></span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            <Field label="Outros CPFs (opcional)" hint="Um por linha. Por exemplo, ex-funcionários ou sócios que não aparecem acima.">
+              <Textarea rows={2} value={f.cpfs} onChange={(e) => setF({ ...f, cpfs: e.target.value })} placeholder="000.000.000-00" /></Field>
+          </div>
+        )}
+        <p className="text-xs text-slate-500">Regras do eSocial: o download não funciona do dia 1 ao dia 7 de cada mês, cada empresa tem 10 acessos por dia e
+          cada consulta cobre no máximo um mês. A busca começa pelos meses mais recentes e baixa o que achou antes de os acessos do dia acabarem, então
+          dá para importar no mesmo dia; o resto continua sozinho nos dias seguintes, com o sistema aberto. Nada é duplicado.
+          {acessos > 0 && <> Esta busca usa cerca de <b>{acessos}</b> acesso(s){acessos > 10 ? <> (uns <b>{Math.ceil(acessos / 10)}</b> dias)</> : null}.</>}</p>
+        <div className="flex justify-end"><Button disabled={!!running || (f.trabalhadores && !nCpfs)} loading={busy} onClick={go}><Download size={16} /> {running ? (running.situacao === "PAUSADA" ? "Busca aguardando" : "Busca em andamento") : "Buscar"}</Button></div>
       </div>
     </Card>
   );
