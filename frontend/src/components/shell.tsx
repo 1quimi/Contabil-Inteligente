@@ -1,6 +1,6 @@
 "use client";
 import {
-  FilePlus2,
+  FilePlus2, Scale,
   BarChart3, BookOpen, Building2, CalendarCheck, FileSpreadsheet, GitCompare, Landmark, LayoutDashboard, ListTree,
   LogOut, Menu, NotebookPen, ScrollText, Shield, Upload, Users, Wand2, X, UserCog,
   ArrowDownCircle, ArrowLeftRight, ArrowUpCircle, Contact, FileText, PieChart, TrendingUp, Waves,
@@ -50,6 +50,7 @@ const NAV: { group: string; items: Item[] }[] = [
     { href: "/fiscal/nfse", label: "NFS-e (Ambiente Nacional)", icon: Receipt, perm: "fiscal.ver" },
     { href: "/fiscal/emitir-nfse", label: "Emitir NFS-e", icon: FilePlus2, perm: "fiscal.ver" },
     { href: "/fiscal/fator-r", label: "Fator R", icon: Percent, perm: "fiscal.ver" },
+    { href: "/fiscal/simulador", label: "Simulador tributário", icon: Scale, perm: "fiscal.ver" },
   ] },
   { group: "eSocial", items: [
     { href: "/esocial", label: "Eventos e envio", icon: Send, perm: "esocial.ver" },
