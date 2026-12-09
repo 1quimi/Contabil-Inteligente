@@ -45,9 +45,7 @@ def get_config(ctx: CompanyCtx = Depends(require("esocial.ver"))):
 @router.get(P + "/certificates")
 def usable_certificates(ctx: CompanyCtx = Depends(require("esocial.enviar"))):
     """Certificados ativos que podem assinar por esta empresa (os do escritório e os da própria empresa)."""
-    rows = ctx.db.scalars(select(Certificate).where(Certificate.office_id == ctx.company.office_id, Certificate.active.is_(True),
-                                                    (Certificate.company_id.is_(None)) | (Certificate.company_id == ctx.company_id))
-                          .order_by(Certificate.not_after.desc()))
+    rows = certs.usable_list(ctx.db, ctx.company)
     return {"certificados": [{"id": c.id, "nome": c.label, "titular": c.holder_name, "documento": c.holder_doc,
                               "origem": c.source.value, "valido_ate": c.not_after, **certs.validity(c)} for c in rows]}
 
@@ -76,7 +74,7 @@ def put_config(body: ConfigIn, ctx: CompanyCtx = Depends(require("esocial.enviar
         cert = ctx.db.get(Certificate, body.certificate_id)
         if cert is None or cert.office_id != ctx.company.office_id or not cert.active:
             raise DomainError("Certificado não encontrado.", status_code=404)
-        if cert.company_id not in (None, ctx.company_id):
+        if not certs.usable_by(cert, ctx.company):
             raise DomainError("Este certificado pertence a outra empresa.")
     # Opcional aqui: só a admissão (S-2200) e a alteração contratual (S-2206) precisam dele, e pode vir do funcionário
     # ou ser preenchido pela importação dos eventos já enviados ao eSocial.

@@ -25,12 +25,14 @@ def _sync_out(ctx: CompanyCtx) -> dict:
     from app.services import esocial as es
     cid = s.certificate_id or es.config_for(ctx.db, ctx.company).certificate_id
     cert = ctx.db.get(Certificate, cid) if cid else None
+    if not certs.usable_by(cert, ctx.company):
+        cert = certs.own_certificate(ctx.db, ctx.company)  # nenhum escolhido: o e-CNPJ da própria empresa
     counts = dict(ctx.db.execute(select(NfseDocument.direcao, func.count()).where(NfseDocument.company_id == ctx.company_id)
                                  .group_by(NfseDocument.direcao)).all())
     return {"ambiente": s.environment, "ambiente_nome": svc.AMBIENTES[s.environment], "certificado_id": s.certificate_id,
             "certificado": {"id": cert.id, "nome": cert.label, "titular": cert.holder_name, "documento": cert.holder_doc,
                             "origem": cert.source.value, **certs.validity(cert)} if cert else None,
-            "certificado_do_esocial": s.certificate_id is None and cert is not None,
+            "certificado_do_esocial": s.certificate_id is None and cert is not None and cert.id == cid,
             "ultimo_nsu": s.ult_nsu, "situacao": s.status, "mensagem": s.message, "ultima_busca": s.last_run_at,
             "proxima_busca_permitida": s.next_allowed_at, "historico": list(reversed((s.data or {}).get("log") or []))[:10],
             "eventos_aguardando_nota": sum(len(v) for v in ((s.data or {}).get("eventos_pendentes") or {}).values()),
@@ -49,9 +51,7 @@ def nfse_config(ctx: CompanyCtx = Depends(require("fiscal.ver"))):
 @router.get(P + "/nfse/certificates")
 def nfse_certificates(ctx: CompanyCtx = Depends(require("fiscal.editar"))):
     """Certificados e-CNPJ ativos com a mesma raiz de CNPJ da empresa (exigência do Ambiente Nacional)."""
-    rows = ctx.db.scalars(select(Certificate).where(Certificate.office_id == ctx.company.office_id, Certificate.active.is_(True),
-                                                    (Certificate.company_id.is_(None)) | (Certificate.company_id == ctx.company_id))
-                          .order_by(Certificate.not_after.desc()))
+    rows = certs.usable_list(ctx.db, ctx.company)
     return {"certificados": [{"id": c.id, "nome": c.label, "titular": c.holder_name, "documento": c.holder_doc,
                               "origem": c.source.value, "valido_ate": c.not_after, **certs.validity(c)}
                              for c in rows if not c.holder_doc or c.holder_doc[:8] == ctx.company.cnpj[:8]]}
@@ -67,7 +67,7 @@ def nfse_set_config(body: NfseConfigIn, ctx: CompanyCtx = Depends(require("fisca
     s = svc.sync_for(ctx.db, ctx.company)
     if body.certificate_id is not None:
         c = ctx.db.get(Certificate, body.certificate_id)
-        if c is None or c.office_id != ctx.company.office_id or c.company_id not in (None, ctx.company_id) or not c.active:
+        if not certs.usable_by(c, ctx.company):
             raise DomainError("Certificado não encontrado.", status_code=404)
     before = {"ambiente": s.environment, "certificado": s.certificate_id}
     if body.environment != s.environment:
@@ -336,7 +336,7 @@ def set_emit_config(body: EmitConfigIn, ctx: CompanyCtx = Depends(require("fisca
         raise DomainError("Para emitir em produção, confirme que as notas terão validade jurídica.")
     if body.certificate_id is not None:
         cert = ctx.db.get(Certificate, body.certificate_id)
-        if cert is None or cert.office_id != ctx.company.office_id or cert.company_id not in (None, ctx.company_id) or not cert.active:
+        if not certs.usable_by(cert, ctx.company):
             raise DomainError("Certificado não encontrado.", status_code=404)
     taken = ctx.db.scalar(select(func.max(NfseEmission.numero)).where(
         NfseEmission.company_id == ctx.company_id, NfseEmission.environment == body.environment,

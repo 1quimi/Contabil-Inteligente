@@ -28,9 +28,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models import Certificate, CertificateUse, CertSource, User
+from app.models import Certificate, CertificateUse, CertSource, Company, User
 from app.services.common import DomainError
 
 PS_SCRIPT = Path(__file__).resolve().parent.parent / "esocial" / "certificado_windows.ps1"
@@ -128,6 +129,44 @@ def log_use(db: Session, c: Certificate, user: User | None, action: str, detail:
 
 
 # ------------------------------------------------------------------ Windows (CurrentUser\My)
+
+def owner_company(db: Session, office_id: int, holder: str | None, requested: Company | None) -> Company | None:
+    """Empresa dona do certificado: a do CNPJ do titular, se for uma empresa do escritório (mesmo CNPJ ou, na falta, mesma
+    raiz); senão a escolhida na tela. Evita que o e-CNPJ de uma empresa fique preso à que estava selecionada ao cadastrar."""
+    if not holder or len(holder) != 14:
+        return requested
+    comps = list(db.scalars(select(Company).where(Company.office_id == office_id, Company.cnpj.like(holder[:8] + "%"))))
+    exact = next((c for c in comps if c.cnpj == holder), None)
+    if exact:
+        return exact
+    if requested is not None and requested.cnpj[:8] == holder[:8]:
+        return requested
+    return comps[0] if len(comps) == 1 else requested
+
+
+def usable_by(c: Certificate | None, company: Company) -> bool:
+    """O certificado pode assinar/consultar por esta empresa: do escritório (procurador), da própria empresa ou um e-CNPJ
+    com a mesma raiz de CNPJ dela."""
+    if c is None or c.office_id != company.office_id or not c.active:
+        return False
+    return c.company_id in (None, company.id) or bool(c.holder_doc and len(c.holder_doc) == 14
+                                                     and c.holder_doc[:8] == company.cnpj[:8])
+
+
+def usable_list(db: Session, company: Company) -> list[Certificate]:
+    rows = db.scalars(select(Certificate).where(Certificate.office_id == company.office_id, Certificate.active.is_(True))
+                      .order_by(Certificate.not_after.desc()))
+    return [c for c in rows if usable_by(c, company)]
+
+
+def own_certificate(db: Session, company: Company) -> Certificate | None:
+    """e-CNPJ válido da própria empresa (mesma raiz de CNPJ), usado quando nenhum foi escolhido."""
+    now = datetime.now(timezone.utc)
+    for c in usable_list(db, company):
+        if c.holder_doc and len(c.holder_doc) == 14 and c.holder_doc[:8] == company.cnpj[:8] and c.not_after > now:
+            return c
+    return None
+
 
 def windows_available() -> bool:
     return os.name == "nt" and shutil.which("powershell") is not None

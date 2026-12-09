@@ -79,7 +79,9 @@ def certificate(db: Session, company: Company, cfg: NfseEmitConfig) -> Certifica
     if not cid:
         from app.services import esocial as es
         cid = es.config_for(db, company).certificate_id
-    return db.get(Certificate, cid) if cid else None
+    from app.services import certificates as certs
+    cert = db.get(Certificate, cid) if cid else None
+    return cert if certs.usable_by(cert, company) else certs.own_certificate(db, company)
 
 
 def problems(db: Session, company: Company, cfg: NfseEmitConfig) -> list[str]:

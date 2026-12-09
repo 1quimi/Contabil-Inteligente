@@ -281,7 +281,10 @@ def _certificate(db: Session, company: Company, s: NfseSync) -> Certificate:
     emit_cfg = db.get(NfseEmitConfig, company.id)
     cid = s.certificate_id or es.config_for(db, company).certificate_id or (emit_cfg.certificate_id if emit_cfg else None)
     cert = db.get(Certificate, cid) if cid else None
-    if cert is None or cert.office_id != company.office_id or cert.company_id not in (None, company.id):
+    from app.services import certificates as certs
+    if not certs.usable_by(cert, company):
+        cert = certs.own_certificate(db, company)  # nenhum escolhido: o e-CNPJ da própria empresa
+    if cert is None:
         raise DomainError("Escolha o certificado A1 da empresa para consultar as NFS-e no Ambiente Nacional.")
     if cert.holder_doc and len(cert.holder_doc) == 14 and cert.holder_doc[:8] != company.cnpj[:8]:
         raise DomainError("O Ambiente Nacional da NFS-e só aceita o certificado da própria empresa (mesma raiz de CNPJ). "

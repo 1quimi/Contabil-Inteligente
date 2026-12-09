@@ -389,3 +389,19 @@ def test_send_and_query_batch(admin, company, monkeypatch):
                     conn.execute(text(sql))
     usos = [u["acao"] for u in admin.get(f"/api/certificates/{c['id']}/uses").json()["usos"]]
     assert {"assinatura", "transmissao", "consulta"} <= set(usos)
+
+
+def test_ecnpj_belongs_to_its_own_company_even_if_another_was_selected(admin, company):
+    """Cenário do usuário: o e-CNPJ da empresa B cadastrado com a empresa A selecionada. O certificado fica com B, a tela
+    de NFS-e de B já o usa sem precisar escolher, e A continua sem acesso a ele."""
+    from tests.conftest import create_company
+    b = create_company(admin, cnpj="11444777000161", razao_social="Empresa B Ltda")
+    data, _ = make_pfx(cnpj="11444777000161")
+    c = upload(admin, data, company_id=company)  # selecionada: a empresa A
+    assert c["empresa"]["id"] == b
+    cfg = admin.get(f"/api/companies/{b}/nfse/config").json()
+    assert cfg["certificado"]["id"] == c["id"]
+    assert [x["id"] for x in admin.get(f"/api/companies/{b}/nfse/certificates").json()["certificados"]] == [c["id"]]
+    assert [x["id"] for x in admin.get(f"/api/companies/{b}/esocial/certificates").json()["certificados"]] == [c["id"]]
+    assert admin.get(f"/api/companies/{company}/nfse/config").json()["certificado"] is None
+    assert c["id"] not in [x["id"] for x in admin.get(f"/api/companies/{company}/esocial/certificates").json()["certificados"]]
