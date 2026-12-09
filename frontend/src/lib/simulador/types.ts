@@ -4,6 +4,9 @@ export interface SimulationInput {
   deductibleExpenses: number;
   cnaeCode: string;
   proLabore: number;
+  /** Histórico real para o Simples: folha (com encargos) e receita somadas nos meses anteriores ao período de apuração
+   *  (12, ou os meses desde a abertura no início de atividade). Sem ele, o Fator R é estimado pelo pró-labore. */
+  history?: { folha: number; receita: number; meses: number };
 }
 
 export const TaxRegime = {

@@ -153,20 +153,31 @@ function calculateAutonomo(monthlyRevenue: number, deductibleExpenses: number, c
   };
 }
 
-function calculateSimplesNacional(monthlyRevenue: number, cnae: Cnae, proLabore: number, deductibleExpenses: number): TaxResult {
-    const annualRevenue = monthlyRevenue * 12;
-    if (!cnae.simplesAnnex || annualRevenue > 4800000) {
+const pctBr = (v: number) => `${(v * 100).toFixed(2).replace('.', ',')}%`;
+
+function simplesDas(annex: keyof typeof SIMPLES_TABLES, rbt12: number, monthlyRevenue: number) {
+    const table = SIMPLES_TABLES[annex];
+    const tier = table.find(t => rbt12 <= t.limit) || table[table.length - 1];
+    const rate = rbt12 > 0 ? ((rbt12 * tier.rate) - tier.deduction) / rbt12 : table[0].rate;
+    return { rate, das: monthlyRevenue * rate };
+}
+
+function calculateSimplesNacional(monthlyRevenue: number, cnae: Cnae, proLabore: number, deductibleExpenses: number,
+                                  history?: SimulationInput['history']): TaxResult {
+    // RBT12 (faixa): com histórico, a receita dos 12 meses anteriores ao PA; no início de atividade, a média dos meses
+    // desde a abertura × 12 (Res. CGSN 140, art. 22). Sem histórico, a receita mensal informada × 12.
+    const useHistory = !!history && history.meses > 0 && history.receita > 0;
+    const rbt12 = useHistory ? (history!.meses >= 12 ? history!.receita : history!.receita / history!.meses * 12) : monthlyRevenue * 12;
+    if (!cnae.simplesAnnex || rbt12 > 4800000) {
       return { regime: TaxRegime.SIMPLES_NACIONAL, totalTax: 'Não aplicável', effectiveRate: 'Não aplicável', netIncome: 'Não aplicável', obligations: [], isApplicable: false };
     }
     
     const isSubjectToFactorR = cnae.simplesAnnex === 'V';
-    const currentFactorR = annualRevenue > 0 ? (proLabore * 12) / annualRevenue : 0;
+    // Fator R = folha ÷ receita dos mesmos meses (razão das somas = razão das médias no início de atividade).
+    const currentFactorR = useHistory ? history!.folha / history!.receita : (rbt12 > 0 ? (proLabore * 12) / rbt12 : 0);
     const currentAnnex = (isSubjectToFactorR && currentFactorR >= 0.28) ? 'III' : cnae.simplesAnnex;
     
-    const table = SIMPLES_TABLES[currentAnnex as keyof typeof SIMPLES_TABLES];
-    const tier = table.find(t => annualRevenue <= t.limit) || table[table.length - 1];
-    const dasRate = ((annualRevenue * tier.rate) - tier.deduction) / annualRevenue;
-    const das = monthlyRevenue * dasRate;
+    const { rate: dasRate, das } = simplesDas(currentAnnex, rbt12, monthlyRevenue);
     const inss = Math.min(proLabore, INSS_CEILING) * 0.11;
     const irpf = calculateIrpf2026(proLabore - inss).tax;
     // Anexo IV: a CPP (20% sobre o pró-labore) não está no DAS e é recolhida à parte (LC 123/2006, art. 18, § 5º-C).
@@ -174,27 +185,36 @@ function calculateSimplesNacional(monthlyRevenue: number, cnae: Cnae, proLabore:
     
     let totalTax = das + inss + irpf + cppAnexoIV;
     const taxBreakdown = [
-        { name: `DAS (Anexo ${currentAnnex})`, value: das },
-        { name: 'INSS Pró-labore', value: inss },
+        { name: `DAS (Anexo ${currentAnnex}, alíquota efetiva ${pctBr(dasRate)})`, value: das },
+        { name: 'INSS Pró-labore (11%, retido do sócio)', value: inss },
         { name: 'IRPF Pró-labore', value: irpf },
         { name: 'CPP fora do DAS (Anexo IV, 20%)', value: cppAnexoIV }
     ].filter(t => t.value > 0);
 
-    let factorRNote = '';
+    const notes: string[] = [];
+    if (isSubjectToFactorR) {
+        notes.push(useHistory
+            ? `Fator R ${pctBr(currentFactorR)} = folha ${formatCurrency(history!.folha)} ÷ receita ${formatCurrency(history!.receita)} `
+              + `(${history!.meses} ${history!.meses === 1 ? 'mês' : 'meses'} antes do PA): Anexo ${currentAnnex}. RBT12 ${formatCurrency(rbt12)}.`
+            : `Fator R ${pctBr(currentFactorR)} estimado pelo pró-labore informado, como se fosse igual nos 12 meses: Anexo ${currentAnnex}.`);
+    }
     if (isSubjectToFactorR && currentAnnex === 'V') {
-        const targetPL = monthlyRevenue * 0.28;
-        const targetTable = SIMPLES_TABLES['III'];
-        const targetTier = targetTable.find(t => annualRevenue <= t.limit) || targetTable[targetTable.length - 1];
-        const targetDas = monthlyRevenue * (((annualRevenue * targetTier.rate) - targetTier.deduction) / annualRevenue);
-        const targetInss = Math.min(targetPL, INSS_CEILING) * 0.11;
-        const targetIrpf = calculateIrpf2026(targetPL - targetInss).tax;
-        const savings = totalTax - (targetDas + targetInss + targetIrpf);
-        if (savings > 0) factorRNote = `Economia de ${formatCurrency(savings)}/mês se utilizar Pró-labore de ${formatCurrency(targetPL)} (Fator R).`;
+        const target = simplesDas('III', rbt12, monthlyRevenue);
+        if (useHistory) {
+            const falta = 0.28 * history!.receita - history!.folha;
+            notes.push(`Para o Anexo III faltam ${formatCurrency(falta)} de folha nesses meses; no Anexo III o DAS seria ${formatCurrency(target.das)}.`);
+        } else {
+            const targetPL = monthlyRevenue * 0.28;
+            const targetInss = Math.min(targetPL, INSS_CEILING) * 0.11;
+            const targetIrpf = calculateIrpf2026(targetPL - targetInss).tax;
+            const savings = totalTax - (target.das + targetInss + targetIrpf);
+            if (savings > 0) notes.push(`Economia de ${formatCurrency(savings)}/mês se utilizar Pró-labore de ${formatCurrency(targetPL)} (Fator R).`);
+        }
     }
 
     return {
         regime: TaxRegime.SIMPLES_NACIONAL, totalTax, effectiveRate: totalTax / monthlyRevenue, netIncome: monthlyRevenue - totalTax - deductibleExpenses,
-        obligations: getObligations(TaxRegime.SIMPLES_NACIONAL, cnae), isApplicable: true, notes: factorRNote, taxBreakdown
+        obligations: getObligations(TaxRegime.SIMPLES_NACIONAL, cnae), isApplicable: true, notes: notes.join('\n'), taxBreakdown
     };
 }
 
@@ -309,12 +329,12 @@ function calculateLucroReal(monthlyRevenue: number, cnae: Cnae, deductibleExpens
 }
 
 export const calculateTaxes = (input: SimulationInput, cnae: Cnae): { results: TaxResult[], summary: string } => {
-  const { revenueSources, deductibleExpenses, proLabore } = input;
+  const { revenueSources, deductibleExpenses, proLabore, history } = input;
   const monthlyRevenue = revenueSources.reduce((s, c) => s + c, 0);
   const results: TaxResult[] = [
     calculateAutonomo(monthlyRevenue, deductibleExpenses, cnae),
     calculateMei(monthlyRevenue, cnae, deductibleExpenses),
-    calculateSimplesNacional(monthlyRevenue, cnae, proLabore, deductibleExpenses),
+    calculateSimplesNacional(monthlyRevenue, cnae, proLabore, deductibleExpenses, history),
     calculateLucroPresumido(monthlyRevenue, cnae, proLabore, deductibleExpenses),
     calculateLucroReal(monthlyRevenue, cnae, deductibleExpenses, proLabore),
   ];

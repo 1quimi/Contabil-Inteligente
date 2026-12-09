@@ -44,6 +44,23 @@ function Simulador({ cid }: { cid: number }) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [res, setRes] = useState<{ results: TaxResult[]; summary: string; cnae: Cnae } | null>(null);
+  const [pa, setPa] = useState(thisMonth());
+  const [hist, setHist] = useState({ usar: true, folha: "", receita: "", meses: "12" });
+  const [histInfo, setHistInfo] = useState<{ regra: string; avisos: string[]; fonte: string } | null>(null);
+
+  async function loadHistory(periodo: string) {
+    try {
+      const fr = await api<any>(`/companies/${cid}/fator-r`, { query: { pa: periodo } });
+      setHist({ usar: Number(fr.receita_12) > 0, folha: fmt(Number(fr.folha_12)), receita: fmt(Number(fr.receita_12)), meses: String(fr.meses.length) });
+      setHistInfo({ regra: fr.regra, avisos: fr.avisos || [], fonte: fr.fonte_receita_nome });
+      return fr;
+    } catch (e: any) {
+      setHistInfo({ regra: "", avisos: [`Não foi possível ler a folha e a receita dos meses anteriores: ${e.message}`], fonte: "" });
+      return null;
+    }
+  }
+  const hFolha = num(hist.folha), hReceita = num(hist.receita), hMeses = Math.max(1, Math.min(12, Number(hist.meses) || 12));
+  const hFator = hist.usar && hReceita > 0 ? hFolha / hReceita : null;
 
   const listed = cnaeCode ? findCnaeByCode(cnaeCode) : null;
   const total = sources.reduce((s, v) => s + num(v), 0);
@@ -62,14 +79,14 @@ function Simulador({ cid }: { cid: number }) {
         notes.push(found ? `CNAE principal ${code} (cadastro da empresa).`
           : `CNAE principal ${code} (cadastro da empresa): não está na lista do simulador, informe o anexo e a presunção abaixo.`);
       } else notes.push("A empresa não tem CNAE principal no cadastro: escolha a atividade.");
-      try {
-        const fr = await api<any>(`/companies/${cid}/fator-r`, { query: { pa: thisMonth() } });
+      const fr = await loadHistory(pa);
+      if (fr) {
         const meses = (fr.meses || []).filter((m: any) => Number(m.receita) > 0).length;
         if (meses) {
           setSources([fmt(Number(fr.receita_12) / meses)]);
           notes.push(`Receita mensal: média dos ${meses} mês(es) com receita nos últimos 12 (${fr.fonte_receita_nome}), a mesma do Fator R.`);
         } else notes.push("Sem receita registrada nos últimos 12 meses: informe a receita mensal.");
-      } catch { notes.push("Receita: não foi possível ler os últimos 12 meses; informe a receita mensal."); }
+      } else notes.push("Receita: não foi possível ler os últimos 12 meses; informe a receita mensal.");
       if (can("folha.ver")) {
         const emps = await api<any[]>(`/companies/${cid}/employees`);
         const socios = emps.filter((e) => e.tipo === "SOCIO" && e.situacao !== "DESLIGADO");
@@ -101,7 +118,8 @@ function Simulador({ cid }: { cid: number }) {
     if (num(proLabore) < 0) return setErr("Pró-labore não pode ser negativo.");
     const cnae = cnaeForCalc();
     if (!cnae) return setErr("Escolha a atividade (CNAE) ou informe o código e os dados do anexo.");
-    const r = calculateTaxes({ revenueSources: sources.map(num), deductibleExpenses: num(despesas), proLabore: num(proLabore), cnaeCode: cnae.code }, cnae);
+    const history = hist.usar && hReceita > 0 ? { folha: hFolha, receita: hReceita, meses: hMeses } : undefined;
+    const r = calculateTaxes({ revenueSources: sources.map(num), deductibleExpenses: num(despesas), proLabore: num(proLabore), cnaeCode: cnae.code, history }, cnae);
     setRes({ ...r, cnae });
   }
 
@@ -177,9 +195,32 @@ function Simulador({ cid }: { cid: number }) {
                     <Select value={manual.mei ? "S" : "N"} onChange={(e) => setManual({ ...manual, mei: e.target.value === "S" })}><option value="N">Não</option><option value="S">Sim</option></Select>
                   </Field>
                 </div>
-                <p className="mt-2 text-xs text-slate-600">Anexo V com Fator R: o simulador passa para o Anexo III quando o pró-labore chega a 28% da receita. Presunção: serviços em geral 32%; comércio e indústria 8% (IRPJ) e 12% (CSLL).</p>
+                <p className="mt-2 text-xs text-slate-600">Anexo V com Fator R: vai para o Anexo III quando a folha chega a 28% da receita (veja o quadro do Simples abaixo). Presunção: serviços em geral 32%; comércio e indústria 8% (IRPJ) e 12% (CSLL).</p>
               </div>
             )}
+            <div className="mt-4 rounded-md border border-slate-200 p-3">
+              <div className="mb-1 text-sm font-medium">Simples Nacional: folha e receita dos meses anteriores (RBT12 e Fator R)</div>
+              <p className="mb-3 text-xs text-slate-500">A faixa do Simples usa a receita dos 12 meses anteriores ao período de apuração (no início de atividade, a média
+                dos meses desde a abertura × 12), e o Fator R é a folha com encargos (pró-labore, salários, 13º, FGTS) desses mesmos meses dividida pela receita deles,
+                como no PGDAS-D. Os valores vêm da tela Fator R; confira com a "Folha de Salários" do PGDAS e corrija aqui se faltar algum mês.</p>
+              <div className="grid gap-3 md:grid-cols-5">
+                <Field label="Período de apuração"><Input type="month" value={pa} onChange={(e) => { if (e.target.value) { setPa(e.target.value); loadHistory(e.target.value); } }} /></Field>
+                <Field label="Folha dos meses (R$)"><Input inputMode="decimal" value={hist.folha} onChange={(e) => setHist({ ...hist, folha: e.target.value })} placeholder="0,00" /></Field>
+                <Field label="Receita dos meses (R$)"><Input inputMode="decimal" value={hist.receita} onChange={(e) => setHist({ ...hist, receita: e.target.value })} placeholder="0,00" /></Field>
+                <Field label="Meses considerados"><Input type="number" min={1} max={12} value={hist.meses} onChange={(e) => setHist({ ...hist, meses: e.target.value })} /></Field>
+                <div className="rounded-md bg-slate-50 p-2 text-sm">
+                  <div className="text-xs text-slate-500">Fator R</div>
+                  <div className="text-xl font-semibold">{hFator != null ? `${(hFator * 100).toFixed(2).replace(".", ",")}%` : "—"}</div>
+                  {hFator != null && <Badge tone={hFator >= 0.28 ? "green" : "amber"}>{hFator >= 0.28 ? "Anexo III" : "Anexo V"}</Badge>}
+                  {hist.usar && hReceita > 0 && <div className="text-xs text-slate-500">RBT12 {money(hMeses >= 12 ? hReceita : hReceita / hMeses * 12)}</div>}
+                </div>
+              </div>
+              <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={hist.usar} onChange={(e) => setHist({ ...hist, usar: e.target.checked })} />
+                Usar estes valores no Simples (desmarcado: Fator R estimado pelo pró-labore e RBT12 = receita mensal × 12)</label>
+              {histInfo?.regra && <p className="mt-1 text-xs text-slate-500">{histInfo.regra} Receita: {histInfo.fonte}.</p>}
+              {histInfo && histInfo.avisos.length > 0 && <div className="mt-2"><Alert tone="amber"><ul className="list-disc pl-4">{histInfo.avisos.map((a) => <li key={a}>{a}</li>)}</ul>
+                <div className="mt-1">Para guardar os meses que faltam, informe-os na tela <a className="underline" href="/fiscal/fator-r">Fator R</a>.</div></Alert></div>}
+            </div>
             <div className="mt-4 flex justify-end"><Button type="submit">Simular</Button></div>
           </Card>
         </form>
