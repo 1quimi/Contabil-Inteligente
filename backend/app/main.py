@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.config import get_settings
-from app.routers import (accounting, assistant, auth, banking, certificates, companies, esocial, finance, fiscal, payroll, reports,
+from app.routers import (accounting, assistant, auth, banking, certificates, companies, esocial, finance, fiscal, nfe, payroll, reports,
                          system, users)
 from app.services.common import DomainError
 
@@ -136,7 +136,7 @@ async def validation_error(request: Request, exc: RequestValidationError):
 
 
 for r in (auth.router, users.router, companies.router, accounting.router, banking.router, finance.router, payroll.router, reports.router,
-          certificates.router, esocial.router, fiscal.router, system.router, assistant.router):
+          certificates.router, esocial.router, fiscal.router, nfe.router, system.router, assistant.router):
     app.include_router(r)
 
 

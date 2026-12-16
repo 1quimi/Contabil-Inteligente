@@ -233,6 +233,11 @@ class Signer:
         com esse Id (URI="#Id"), como a DPS e o pedido de evento da NFS-e nacional. A assinatura fica no elemento raiz."""
         raise NotImplementedError
 
+    def sign_sha1(self, xml: bytes, ref_id: str) -> bytes:  # pragma: no cover - interface
+        """XMLDSig envelopada com RSA-SHA1 e C14N, a exigida pelos esquemas da NF-e (eventos como a manifestação do
+        destinatário). Assina o elemento com esse Id; a assinatura fica no elemento raiz."""
+        raise NotImplementedError
+
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:  # pragma: no cover
         raise NotImplementedError
 
@@ -262,6 +267,36 @@ class PfxSigner(Signer):
         extra = {"reference_uri": f"#{ref_id}", "id_attribute": "Id"} if ref_id else {}
         signed = signer.sign(root, key=self.key, cert=[self.cert], always_add_key_value=False, **extra)
         return etree.tostring(signed, encoding="UTF-8")
+
+    def sign_sha1(self, xml: bytes, ref_id: str) -> bytes:
+        # O signxml recusa SHA-1; a NF-e ainda exige RSA-SHA1, então a assinatura é montada aqui (C14N inclusiva).
+        import hashlib
+
+        from cryptography.hazmat.primitives.asymmetric import padding
+        from lxml import etree
+
+        ds = "http://www.w3.org/2000/09/xmldsig#"
+        root = etree.fromstring(xml)
+        alvo = root.xpath("//*[@Id=$i]", i=ref_id)
+        if not alvo:
+            raise DomainError(f"Elemento {ref_id} não encontrado para assinar.")
+        digest = base64.b64encode(hashlib.sha1(etree.tostring(alvo[0], method="c14n")).digest()).decode()
+        sig = etree.SubElement(root, f"{{{ds}}}Signature", nsmap={None: ds})
+        si = etree.SubElement(sig, f"{{{ds}}}SignedInfo")
+        etree.SubElement(si, f"{{{ds}}}CanonicalizationMethod", Algorithm=C14N)
+        etree.SubElement(si, f"{{{ds}}}SignatureMethod", Algorithm=ds + "rsa-sha1")
+        ref = etree.SubElement(si, f"{{{ds}}}Reference", URI=f"#{ref_id}")
+        tr = etree.SubElement(ref, f"{{{ds}}}Transforms")
+        etree.SubElement(tr, f"{{{ds}}}Transform", Algorithm=ds + "enveloped-signature")
+        etree.SubElement(tr, f"{{{ds}}}Transform", Algorithm=C14N)
+        etree.SubElement(ref, f"{{{ds}}}DigestMethod", Algorithm=ds + "sha1")
+        etree.SubElement(ref, f"{{{ds}}}DigestValue").text = digest
+        valor = self.key.sign(etree.tostring(si, method="c14n"), padding.PKCS1v15(), hashes.SHA1())
+        etree.SubElement(sig, f"{{{ds}}}SignatureValue").text = base64.b64encode(valor).decode()
+        x509data = etree.SubElement(etree.SubElement(sig, f"{{{ds}}}KeyInfo"), f"{{{ds}}}X509Data")
+        etree.SubElement(x509data, f"{{{ds}}}X509Certificate").text = base64.b64encode(
+            self.cert.public_bytes(serialization.Encoding.DER)).decode()
+        return etree.tostring(root, encoding="UTF-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:
         import httpx
@@ -307,6 +342,11 @@ class WindowsSigner(Signer):
     def sign(self, xml: bytes, ref_id: str | None = None) -> bytes:
         res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8"),
                                       "referencia": ref_id or ""})
+        return res["xml"].encode("utf-8")
+
+    def sign_sha1(self, xml: bytes, ref_id: str) -> bytes:
+        res = _powershell("assinar", {"impressao": self.certificate.thumbprint, "xml": xml.decode("utf-8"),
+                                      "referencia": ref_id, "algoritmo": "sha1"})
         return res["xml"].encode("utf-8")
 
     def post(self, url: str, body: bytes, headers: dict, ca_bundle: str | None, timeout: int = 120) -> HttpResult:

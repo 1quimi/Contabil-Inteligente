@@ -153,6 +153,12 @@ Em **Fiscal**: importação das NFS-e do Ambiente Nacional (ou por XML), emissã
 e a calculadora do Fator R com a folha e o faturamento dos 12 meses anteriores.
 A emissão começa em produção restrita (testes oficiais). Requisitos: [docs/NFSE.md](docs/NFSE.md).
 
+## NF-e e NFC-e
+
+Em **Fiscal › NF-e e NFC-e**, abas de **Entradas** e **Saídas**: NF-e recebidas buscadas na SEFAZ (distribuição de DF-e)
+com o e-CNPJ da empresa, ciência e demais manifestações do destinatário, e importação de XML (vários arquivos, .zip ou
+uma pasta) para as notas emitidas pela empresa e as NFC-e, que a SEFAZ não distribui. Detalhes: [docs/NFE.md](docs/NFE.md).
+
 ## Segurança
 
 - Senhas com bcrypt; bloqueio temporário após 5 tentativas inválidas; troca obrigatória de senha temporária.

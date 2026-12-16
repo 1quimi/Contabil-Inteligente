@@ -1,8 +1,8 @@
-"""Documentos fiscais: NFS-e (Ambiente de Dados Nacional) e apoio ao Fator R do Simples Nacional."""
+"""Documentos fiscais: NFS-e (Ambiente de Dados Nacional), NF-e/NFC-e e apoio ao Fator R do Simples Nacional."""
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -125,3 +125,68 @@ class NfseEmission(Base):
     created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class NfeDocument(Base):
+    """NF-e (modelo 55) ou NFC-e (modelo 65) da empresa: entradas e saídas, guardadas uma vez por chave de acesso.
+
+    Vem de arquivo XML (qualquer nota) ou da distribuição da SEFAZ (NFeDistribuicaoDFe, só as notas em que a empresa é
+    destinatária, transportadora ou autorizada). Pela SEFAZ a nota chega primeiro como resumo (completo = False) e o XML
+    completo só vem depois da manifestação do destinatário (ciência da operação, por exemplo).
+    """
+
+    __tablename__ = "nfe_documents"
+    __table_args__ = (UniqueConstraint("company_id", "chave"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), index=True)
+    chave: Mapped[str] = mapped_column(String(44))
+    modelo: Mapped[str] = mapped_column(String(2))  # 55 NF-e, 65 NFC-e
+    direcao: Mapped[str] = mapped_column(String(8))  # ENTRADA, SAIDA, TERCEIRO (transporte ou autorizado no XML)
+    tp_nf: Mapped[str | None] = mapped_column(String(1))  # 0 entrada, 1 saída (do ponto de vista do emitente)
+    origem: Mapped[str] = mapped_column(String(10))  # SEFAZ ou ARQUIVO
+    completo: Mapped[bool] = mapped_column(Boolean, default=True)  # False: só o resumo da SEFAZ (resNFe)
+    nsu: Mapped[int | None] = mapped_column(BigInteger)
+    numero: Mapped[str | None] = mapped_column(String(9))
+    serie: Mapped[str | None] = mapped_column(String(3))
+    emissao: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data_es: Mapped[date | None] = mapped_column(Date, index=True)  # data da emissão (filtro por período)
+    natureza: Mapped[str | None] = mapped_column(String(60))
+    emitente_doc: Mapped[str | None] = mapped_column(String(14))
+    emitente_nome: Mapped[str | None] = mapped_column(String(200))
+    emitente_uf: Mapped[str | None] = mapped_column(String(2))
+    destinatario_doc: Mapped[str | None] = mapped_column(String(14))
+    destinatario_nome: Mapped[str | None] = mapped_column(String(200))
+    valor_total: Mapped[Decimal] = mapped_column(Money, default=Decimal("0"))
+    valor_produtos: Mapped[Decimal | None] = mapped_column(Money)
+    valor_desconto: Mapped[Decimal | None] = mapped_column(Money)
+    valor_frete: Mapped[Decimal | None] = mapped_column(Money)
+    valor_icms: Mapped[Decimal | None] = mapped_column(Money)
+    valor_icms_st: Mapped[Decimal | None] = mapped_column(Money)
+    valor_ipi: Mapped[Decimal | None] = mapped_column(Money)
+    valor_pis: Mapped[Decimal | None] = mapped_column(Money)
+    valor_cofins: Mapped[Decimal | None] = mapped_column(Money)
+    cfops: Mapped[list] = mapped_column(JSONType, default=list)
+    protocolo: Mapped[str | None] = mapped_column(String(20))
+    situacao: Mapped[str] = mapped_column(String(14), default="AUTORIZADA")  # AUTORIZADA, CANCELADA, DENEGADA, SEM_PROTOCOLO
+    manifestacao: Mapped[str | None] = mapped_column(String(14))  # CIENCIA, CONFIRMADA, DESCONHECIDA, NAO_REALIZADA
+    eventos: Mapped[list] = mapped_column(JSONType, default=list)
+    xml: Mapped[str] = mapped_column(Text)
+    created_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class NfeSync(Base):
+    """Distribuição de DF-e da SEFAZ (Ambiente Nacional) para uma empresa: último NSU lido e espera obrigatória."""
+
+    __tablename__ = "nfe_syncs"
+    company_id: Mapped[int] = mapped_column(ForeignKey("companies.id"), primary_key=True)
+    environment: Mapped[int] = mapped_column(Integer, default=1)  # 1 produção, 2 homologação
+    certificate_id: Mapped[int | None] = mapped_column(ForeignKey("certificates.id"))
+    ult_nsu: Mapped[int] = mapped_column(BigInteger, default=0)
+    max_nsu: Mapped[int] = mapped_column(BigInteger, default=0)
+    status: Mapped[str] = mapped_column(String(12), default="NUNCA")  # NUNCA, OK, ERRO, AGUARDANDO
+    message: Mapped[str | None] = mapped_column(String(500))
+    last_run_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    next_allowed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    data: Mapped[dict] = mapped_column(JSONType, default=dict)  # log, eventos sem nota, consultas por chave na última hora
+    updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
