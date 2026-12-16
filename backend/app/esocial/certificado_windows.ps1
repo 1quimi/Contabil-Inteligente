@@ -45,14 +45,18 @@ try {
     $sx = New-Object System.Security.Cryptography.Xml.SignedXml($doc)
     $sx.SigningKey = $chave
     $sx.SignedInfo.CanonicalizationMethod = 'http://www.w3.org/TR/2001/REC-xml-c14n-20010315'
-    $sx.SignedInfo.SignatureMethod = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256'
+    # NF-e (eventos como a manifestação do destinatário): RSA-SHA1, exigido pelos esquemas da NF-e. Demais: RSA-SHA256.
+    $sha1 = ($in.algoritmo -eq 'sha1')
+    if ($sha1) { $sx.SignedInfo.SignatureMethod = 'http://www.w3.org/2000/09/xmldsig#rsa-sha1' }
+    else { $sx.SignedInfo.SignatureMethod = 'http://www.w3.org/2001/04/xmldsig-more#rsa-sha256' }
     # Sem referência: documento todo (eSocial). Com referência: o elemento com esse Id (DPS e eventos da NFS-e nacional).
     $uri = ''
     if ($in.referencia) { $uri = '#' + $in.referencia }
     $ref = New-Object System.Security.Cryptography.Xml.Reference($uri)
     $ref.AddTransform((New-Object System.Security.Cryptography.Xml.XmlDsigEnvelopedSignatureTransform))
     $ref.AddTransform((New-Object System.Security.Cryptography.Xml.XmlDsigC14NTransform))
-    $ref.DigestMethod = 'http://www.w3.org/2001/04/xmlenc#sha256'
+    if ($sha1) { $ref.DigestMethod = 'http://www.w3.org/2000/09/xmldsig#sha1' }
+    else { $ref.DigestMethod = 'http://www.w3.org/2001/04/xmlenc#sha256' }
     $sx.AddReference($ref)
     $ki = New-Object System.Security.Cryptography.Xml.KeyInfo
     $ki.AddClause((New-Object System.Security.Cryptography.Xml.KeyInfoX509Data($c)))
